@@ -58,7 +58,7 @@ locals {
 #trivy:ignore:AWS-0104:exp:2027-06-30
 module "eks" {
   source  = "terraform-aws-modules/eks/aws"
-  version = "~> 20.31"
+  version = "~> 21.30"
 
   cluster_name    = var.cluster_name
   cluster_version = var.cluster_version
@@ -205,7 +205,7 @@ module "eks" {
 
 module "ebs_csi_irsa" {
   source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts-eks"
-  version = "~> 5.48"
+  version = "~> 6.11"
 
   role_name_prefix      = "${var.cluster_name}-ebs-csi-"
   attach_ebs_csi_policy = true

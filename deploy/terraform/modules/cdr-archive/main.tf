@@ -294,7 +294,7 @@ resource "aws_iam_policy" "writer" {
 
 module "writer_irsa" {
   source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts-eks"
-  version = "~> 5.48"
+  version = "~> 6.11"
 
   role_name        = "${var.name}-cdr-writer"
   role_description = "OCS pods (${var.namespace}/${var.service_account}) writing CDR/ledger archives"
