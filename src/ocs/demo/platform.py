@@ -31,6 +31,15 @@ from ocs import __version__
 from ocs.charging.cdr import LedgerWriter
 from ocs.charging.models import MICROS_PER_UNIT, BucketKind, SubscriberStatus, utc_now
 from ocs.charging.seed import SYNTHETIC_MSISDN_START, money, provision_memory_store
+from ocs.demo.live import (
+    PENALTY_S,
+    REFERENCE_ANNUAL_REVENUE_BRL,
+    TIME_LIMIT_S,
+    Challenge,
+    IncidentTracker,
+    Viewers,
+    at_scale_brl_per_min,
+)
 from ocs.diameter import constants as c
 from ocs.diameter.codec import Message, avp, to_tree
 from ocs.diameter.peer import (
@@ -62,6 +71,18 @@ def is_bad(rc: int | None) -> bool:
 
 def brl(micros: int | float) -> float:
     return round(micros / MICROS_PER_UNIT, 6)
+
+
+class ChallengeBusy(RuntimeError):
+    """The action conflicts with the on-call challenge in progress (HTTP 409)."""
+
+
+def _subscriber(msg: Message) -> str | None:
+    for sub in msg.find_all("Subscription-Id"):
+        data = sub.get("Subscription-Id-Data")
+        if data:
+            return str(data)
+    return None
 
 
 def _largest_first(totals: dict[str, float]) -> list[tuple[str, float]]:
@@ -114,16 +135,38 @@ class DemoSettings:
 # ---------------------------------------------------------------------------------------
 # Edge SLI recorder: one bucket per second, ten minutes of history
 # ---------------------------------------------------------------------------------------
+SUBSCRIBER_CAP = 1000  # distinct subscribers remembered per second
+SUBSCRIBER_HORIZON = 120  # seconds of per-subscriber history kept (memory stays bounded under load)
+
+
 class _Second:
-    __slots__ = ("bad", "by_node", "by_rc", "count", "lat", "revenue", "seen", "slow", "t")
+    __slots__ = (
+        "affected",
+        "bad",
+        "by_node",
+        "by_node_bad",
+        "by_node_slow",
+        "by_rc",
+        "count",
+        "lat",
+        "revenue",
+        "seen",
+        "slow",
+        "subs",
+        "t",
+    )
 
     def __init__(self, t: int) -> None:
         self.t = t
         self.count = self.bad = self.slow = self.seen = 0
         self.lat: list[float] = []
         self.by_node: Counter[str] = Counter()
+        self.by_node_bad: Counter[str] = Counter()
+        self.by_node_slow: Counter[str] = Counter()
         self.by_rc: Counter[str] = Counter()
         self.revenue = 0
+        self.subs: set[str] | None = set()  # subscribers seen this second
+        self.affected: set[str] | None = set()  # subscribers with a failed or slow CCR this second
 
 
 def _pct(values: list[float], p: float) -> float:
@@ -147,15 +190,28 @@ class EdgeRecorder:
         t = int(self.clock())
         if not self.buckets or self.buckets[-1].t != t:
             self.buckets.append(_Second(t))
+            if len(self.buckets) > SUBSCRIBER_HORIZON:
+                old = self.buckets[-SUBSCRIBER_HORIZON - 1]
+                old.subs = old.affected = None
         return self.buckets[-1]
 
-    def record(self, rc: int | None, ms: float, node: str) -> None:
+    def record(self, rc: int | None, ms: float, node: str, subscriber: str | None = None) -> None:
         s = self._current()
         s.count += 1
         bad = is_bad(rc)
+        slow = ms > SLOW_MS
         s.bad += bad
-        s.slow += ms > SLOW_MS
+        s.slow += slow
         s.seen += 1
+        if bad:
+            s.by_node_bad[node] += 1
+        if slow:
+            s.by_node_slow[node] += 1
+        if subscriber:
+            if s.subs is not None and len(s.subs) < SUBSCRIBER_CAP:
+                s.subs.add(subscriber)
+            if (bad or slow) and s.affected is not None and len(s.affected) < SUBSCRIBER_CAP:
+                s.affected.add(subscriber)
         if len(s.lat) < self.RESERVOIR:
             s.lat.append(ms)
         else:  # reservoir sampling keeps percentiles honest at any rate
@@ -175,14 +231,25 @@ class EdgeRecorder:
         cutoff = self.clock() - seconds
         return [b for b in self.buckets if b.t > cutoff]
 
-    def window(self, seconds: float) -> dict[str, Any]:
+    def window(self, seconds: float, *, latency: bool = True, subscribers: bool = True) -> dict[str, Any]:
+        """Aggregate of the last `seconds`. Percentiles sort every latency sample and the
+        subscriber counts union sets, so callers that only need counts turn them off."""
         rows = self._since(seconds)
-        lat = [x for b in rows for x in b.lat]
+        lat = [x for b in rows for x in b.lat] if latency else []
         by_node: Counter[str] = Counter()
+        node_bad: Counter[str] = Counter()
+        node_slow: Counter[str] = Counter()
         by_rc: Counter[str] = Counter()
+        subs: set[str] = set()
+        affected: set[str] = set()
         for b in rows:
             by_node.update(b.by_node)
+            node_bad.update(b.by_node_bad)
+            node_slow.update(b.by_node_slow)
             by_rc.update(b.by_rc)
+            if subscribers:
+                subs |= b.subs or set()
+                affected |= b.affected or set()
         count = sum(b.count for b in rows)
         return {
             "seconds": seconds,
@@ -194,9 +261,25 @@ class EdgeRecorder:
             "p95_ms": round(_pct(lat, 95), 2),
             "p99_ms": round(_pct(lat, 99), 2),
             "by_node": dict(by_node),
+            "by_node_bad": dict(node_bad),
+            "by_node_slow": dict(node_slow),
             "by_result_code": dict(by_rc.most_common()),
             "revenue_micros": sum(b.revenue for b in rows),
+            "subscribers": len(subs),
+            "affected_subscribers": len(affected),
         }
+
+    def completed(self, seconds: int) -> list[_Second]:
+        """The buckets of the last `seconds` fully counted seconds, newest first."""
+        now = int(self.clock())
+        out = []
+        for b in reversed(self.buckets):
+            if b.t >= now:
+                continue
+            if b.t < now - seconds:
+                break
+            out.append(b)
+        return out
 
     def series(self, seconds: int) -> list[dict[str, Any]]:
         """One point per *completed* second. The current second is still being counted and
@@ -358,6 +441,16 @@ class DemoPlatform:
         self._load_task: asyncio.Task[None] | None = None
         self._sim_conn: PeerConnection | None = None
         self._sim_lock = asyncio.Lock()
+        self._event_seq = 0
+        self._memo: dict[str, tuple[float, Any]] = {}
+        self.incidents = IncidentTracker()
+        self.viewers = Viewers()
+        self.challenge: Challenge | None = None
+        self._challenge_seq = 0
+        self.leaderboard: list[dict[str, Any]] = []
+        self.pulse: dict[str, Any] = {}
+        self.pulse_frame = b""
+        self._pulse_event = asyncio.Event()
 
         self.ledger = LedgerWriter(self.data / "ledger", "store")
         self._tee(self.ledger, self.ledger_ring)
@@ -438,14 +531,28 @@ class DemoPlatform:
                     answer.result_code,
                     (time.perf_counter() - started) * 1000,
                     str(answer.get("Origin-Host") or "dra"),
+                    _subscriber(msg),
                 )
             return answer
 
         self.dra.route = route  # type: ignore[method-assign]
 
-    def event(self, kind: str, text: str) -> None:
-        self.events.appendleft({"t": time.time(), "kind": kind, "text": text})
-        log.info(text, extra={"ctx": {"event": f"demo.{kind}"}})
+    def event(self, kind: str, text: str, actor: str | None = None) -> None:
+        """One line in the console's event feed (and in the log). `actor` is the anonymous
+        nickname of the visitor who did it, so everyone watching sees who broke what."""
+        self._event_seq += 1
+        self.events.appendleft(
+            {"id": self._event_seq, "t": time.time(), "kind": kind, "text": text, "actor": actor}
+        )
+        ctx: dict[str, Any] = {"event": f"demo.{kind}"}
+        if actor:
+            ctx["actor"] = actor
+        log.info(text, extra={"ctx": ctx})
+
+    def _act(self, kind: str, text: str, actor: str | None) -> None:
+        """A chaos action: published to the feed and kept on the incident timeline."""
+        self.event("chaos", text, actor)
+        self.incidents.note(time.time(), kind, text, actor)
 
     # ----------------------------------------------------------------------------- life
     async def start(self) -> None:
@@ -459,8 +566,10 @@ class DemoPlatform:
         self._tasks += [
             asyncio.create_task(self._traffic_loop(), name="demo-traffic"),
             asyncio.create_task(self._maintenance_loop(), name="demo-maintenance"),
+            asyncio.create_task(self._live_loop(), name="demo-live"),
         ]
         self.event("info", f"plataforma iniciada: 2 nós OCS, DRA, {self.subscriber_count} assinantes")
+        self._live_tick()
 
     async def stop(self) -> None:
         for t in self._tasks:
@@ -559,20 +668,24 @@ class DemoPlatform:
         limit = self.settings.autoheal_s
         if not limit or not self.last_chaos or time.time() - self.last_chaos < limit:
             return
+        if self.challenge is not None and self.challenge.running:
+            return  # the challenge has its own time limit
         broken = [
             name
             for name, n in self.nodes.items()
             if not n.ready or n.gy.fault_delay or n.gy.fault_error_ratio
         ]
         for name in broken:
-            await self.chaos(name, "heal")
+            await self.chaos(name, "heal", actor="auto-cura")
         self.last_chaos = 0.0
         if broken:
             self.event("info", f"auto-cura após {limit // 60} min sem ações de caos: {', '.join(broken)}")
 
     # ----------------------------------------------------------------------------- read models
     def overview(self) -> dict[str, Any]:
-        w10, w60 = self.recorder.window(10), self.recorder.window(60)
+        w10 = self.recorder.window(10, subscribers=False)
+        w60 = self.recorder.window(60, subscribers=False)
+        hidden = self.challenge is not None and self.challenge.running
         revenue = sum(n.metrics.charged.total() for n in self.nodes.values())
         by_zone: defaultdict[str, float] = defaultdict(float)
         by_service: defaultdict[str, float] = defaultdict(float)
@@ -582,17 +695,25 @@ class DemoPlatform:
                 by_service[labels["service"]] += v
         nodes = []
         for name, n in self.nodes.items():
+            host = n.settings.origin_host
+            ccr = w10["by_node"].get(host, 0)
             nodes.append(
                 {
                     "name": name,
-                    "origin_host": n.settings.origin_host,
+                    "origin_host": host,
                     "up": n.ready,
                     "active_sessions": n.ocs.active_sessions if n.ready else 0,
                     "peers": sum(1 for p in n.peers if p.is_open),
                     "requests": n.metrics.diameter_requests.total(),
                     "cdrs": n.metrics.cdrs.total(),
-                    "fault_delay_ms": round(n.gy.fault_delay * 1000),
-                    "fault_error_pct": round(n.gy.fault_error_ratio * 100, 1),
+                    # During the on-call challenge the injected fault is a secret: the symptoms
+                    # (error and slow ratios per node, as an engineer would see them) stay visible.
+                    "fault_delay_ms": None if hidden else round(n.gy.fault_delay * 1000),
+                    "fault_error_pct": None if hidden else round(n.gy.fault_error_ratio * 100, 1),
+                    "fault_hidden": hidden,
+                    "ccr_10s": ccr,
+                    "err_pct_10s": round(100 * w10["by_node_bad"].get(host, 0) / ccr, 1) if ccr else 0.0,
+                    "slow_pct_10s": round(100 * w10["by_node_slow"].get(host, 0) / ccr, 1) if ccr else 0.0,
                     "admin_port": n.http_ports.get("admin") if n.ready else None,
                 }
             )
@@ -628,6 +749,7 @@ class DemoPlatform:
             },
             "traffic_sps": self.traffic_sps,
             "load": {k: v for k, v in self.load_state.items() if k in ("status", "done", "total")},
+            "challenge": self.challenge.public(time.time()) if self.challenge else None,
             "events": list(self.events)[:15],
         }
 
@@ -942,7 +1064,9 @@ class DemoPlatform:
         }
 
     # ----------------------------------------------------------------------------- load test
-    def start_load(self, sessions: int, concurrency: int, roaming: float, sms: float) -> dict[str, Any]:
+    def start_load(
+        self, sessions: int, concurrency: int, roaming: float, sms: float, actor: str | None = None
+    ) -> dict[str, Any]:
         if self._load_task and not self._load_task.done():
             raise RuntimeError("já existe um teste de carga em execução")
         sessions = max(10, min(int(sessions), 3000))
@@ -989,7 +1113,8 @@ class DemoPlatform:
                 self.load_state.update(status="failed", error=f"{type(exc).__name__}: {exc}")
 
         self._load_task = asyncio.create_task(run(), name="demo-load")
-        self.event("load", f"teste de carga iniciado: {sessions} sessões, concorrência {concurrency}")
+        self.event("load", f"teste de carga iniciado: {sessions} sessões, concorrência {concurrency}", actor)
+        self._memo.clear()
         return self.load_state
 
     @property
@@ -997,59 +1122,269 @@ class DemoPlatform:
         return self.data / "loadtest.pcap"
 
     # ----------------------------------------------------------------------------- chaos
-    async def chaos(self, target: str, action: str, value: float | None = None) -> dict[str, Any]:
+    async def chaos(
+        self, target: str, action: str, value: float | None = None, actor: str | None = None
+    ) -> dict[str, Any]:
         node = self.nodes.get(target)
         if node is None:
             raise KeyError(target)
+        if self.challenge is not None and self.challenge.running:
+            return self._challenge_heal(self.challenge, target, action, actor or "Operador anônimo")
         self.last_chaos = time.time()
+        self._memo.clear()
         if action == "crash":
             if node.ready:
                 await node.stop(drain=False)
-                self.event("chaos", f"{target} derrubado (kill -9): conexões cortadas sem DPR")
+                self._act("fault", f"{target} derrubado (kill -9): conexões cortadas sem DPR", actor)
         elif action == "drain":
             if node.ready:
-                self.event("chaos", f"{target} em drenagem graciosa (SIGTERM): DPR enviado aos peers")
+                self._act("fault", f"{target} em drenagem graciosa (SIGTERM): DPR enviado aos peers", actor)
                 await node.stop(drain=True)
         elif action == "start":
             if not node.ready:
                 await node.start()
-                self.event("chaos", f"{target} reiniciado; o DRA reconecta com backoff")
+                self._act("fix", f"{target} reiniciado; o DRA reconecta com backoff", actor)
         elif action == "latency":
             ms = max(0.0, min(float(value or 0), 1500.0))
             node.gy.fault_delay = ms / 1000
-            self.event(
-                "chaos", f"{target}: latência injetada de {ms:.0f} ms" if ms else f"{target}: latência normal"
-            )
+            if ms:
+                self._act("fault", f"{target}: latência injetada de {ms:.0f} ms", actor)
+            else:
+                self._act("fix", f"{target}: latência normal", actor)
         elif action == "errors":
             pct = max(0.0, min(float(value or 0), 100.0))
             node.gy.fault_error_ratio = pct / 100
-            self.event(
-                "chaos",
-                f"{target}: {pct:.0f}% das CCR respondidas com 5012"
-                if pct
-                else f"{target}: erros desligados",
-            )
+            if pct:
+                self._act("fault", f"{target}: {pct:.0f}% das CCR respondidas com 5012", actor)
+            else:
+                self._act("fix", f"{target}: erros desligados", actor)
         elif action == "cut":
             ups = [
                 u for u in self.dra.upstreams.values() if u.identity == node.settings.origin_host and u.conn
             ]
             for up in ups:
                 await up.conn.abort("chaos: TCP connection reset")  # type: ignore[union-attr]
-            self.event("chaos", f"conexão TCP DRA→{target} resetada; o DRA reconecta sozinho")
+            self._act("fault", f"conexão TCP DRA→{target} resetada; o DRA reconecta sozinho", actor)
         elif action == "heal":
             node.gy.fault_delay = 0.0
             node.gy.fault_error_ratio = 0.0
             if not node.ready:
                 await node.start()
-            self.event("chaos", f"{target}: todas as falhas removidas")
+            self._act("fix", f"{target}: todas as falhas removidas", actor)
         else:
             raise ValueError(f"ação desconhecida {action!r}")
         return self.overview()
 
-    def set_traffic(self, sps: float) -> float:
+    def set_traffic(self, sps: float, actor: str | None = None) -> float:
+        if self.challenge is not None and self.challenge.running:
+            raise ChallengeBusy("desafio do plantão em andamento: o tráfego de fundo fica fixo até o fim")
         self.traffic_sps = max(0.0, min(float(sps), 40.0))
-        self.event("info", f"tráfego de fundo ajustado para {self.traffic_sps:g} sessões/s")
+        self._memo.clear()
+        self.event("info", f"tráfego de fundo ajustado para {self.traffic_sps:g} sessões/s", actor)
         return self.traffic_sps
+
+    # ----------------------------------------------------------------------------- on-call challenge
+    def start_challenge(self, actor: str) -> dict[str, Any]:
+        """Inject one hidden fault on a random node; the clock runs until someone heals it."""
+        if self.challenge is not None and self.challenge.running:
+            raise ChallengeBusy("já existe um desafio em andamento: ajude a resolver")
+        broken = [
+            n
+            for n, node in self.nodes.items()
+            if not node.ready or node.gy.fault_delay or node.gy.fault_error_ratio
+        ]
+        if broken:
+            raise ChallengeBusy(
+                "a plataforma já está com falha; cure os nós em Caos e carga antes de começar"
+            )
+        if self.traffic_sps < 3:
+            self.traffic_sps = 3.0  # without traffic the fault would not show in the SLIs
+        name = random.choice(sorted(self.nodes))
+        node = self.nodes[name]
+        if random.random() < 0.5:
+            action, value = "errors", float(random.randrange(25, 61, 5))
+            node.gy.fault_error_ratio = value / 100
+        else:
+            action, value = "latency", float(random.choice((150, 250, 400)))
+            node.gy.fault_delay = value / 1000
+        now = time.time()
+        self._challenge_seq += 1
+        self.challenge = Challenge(self._challenge_seq, actor, now, name, action, value)
+        self.last_chaos = now
+        self._memo.clear()
+        self.event(
+            "challenge",
+            f"{actor} assumiu o plantão (desafio #{self._challenge_seq}): uma falha oculta foi injetada. "
+            "Encontre o nó doente e cure-o.",
+            actor,
+        )
+        self.incidents.note(now, "fault", "falha oculta injetada pelo desafio do plantão", actor)
+        return self.challenge_view()
+
+    def _challenge_heal(self, ch: Challenge, target: str, action: str, actor: str) -> dict[str, Any]:
+        if action != "heal":
+            raise ChallengeBusy("desafio do plantão em andamento: a única ação liberada é curar um nó")
+        now = time.time()
+        self._memo.clear()
+        if target != ch.node:
+            ch.mistakes += 1
+            self.event(
+                "challenge", f"{actor} curou o {target}, mas o problema não estava lá (+{PENALTY_S} s)", actor
+            )
+            self.incidents.note(now, "info", f"curou o {target}: nó errado", actor)
+            return self.overview()
+        node = self.nodes[target]
+        node.gy.fault_delay = 0.0
+        node.gy.fault_error_ratio = 0.0
+        ch.status, ch.solved_by, ch.finished_at = "solved", actor, now
+        score = ch.score(now)
+        self.leaderboard.append(
+            {
+                "challenge": ch.id,
+                "handle": actor,
+                "seconds": round(ch.elapsed(now), 1),
+                "mistakes": ch.mistakes,
+                "score_s": round(score, 1),
+                "fault": ch.fault_text,
+                "node": target,
+                "t": now,
+            }
+        )
+        self.leaderboard = sorted(self.leaderboard, key=lambda e: e["score_s"])[:10]
+        self.event(
+            "challenge",
+            f"{actor} resolveu o desafio #{ch.id} em {_ptbr(score)} s: {ch.fault_text} no {target}",
+            actor,
+        )
+        self.incidents.note(now, "fix", f"curou o {target} ({ch.fault_text})", actor)
+        return self.overview()
+
+    def _expire_challenge(self, now: float) -> None:
+        ch = self.challenge
+        if ch is None or not ch.running or ch.elapsed(now) < TIME_LIMIT_S:
+            return
+        node = self.nodes[ch.node]
+        node.gy.fault_delay = 0.0
+        node.gy.fault_error_ratio = 0.0
+        ch.status, ch.finished_at = "expired", now
+        self._memo.clear()
+        self.event(
+            "challenge",
+            f"desafio #{ch.id} expirou em {TIME_LIMIT_S // 60} min: a falha era {ch.fault_text} no {ch.node} "
+            "e foi removida",
+        )
+        self.incidents.note(now, "fix", "desafio expirou: falha removida automaticamente", "auto-cura")
+
+    def challenge_view(self) -> dict[str, Any]:
+        now = time.time()
+        return {
+            "challenge": self.challenge.public(now) if self.challenge else None,
+            "leaderboard": self.leaderboard,
+            "penalty_s": PENALTY_S,
+            "time_limit_s": TIME_LIMIT_S,
+        }
+
+    # ----------------------------------------------------------------------------- live
+    def memo(self, key: str, ttl: float, fn: Callable[[], Any]) -> Any:
+        """Read models are shared by every open console: compute each at most once per `ttl`.
+        Actions that change the platform clear the cache."""
+        now = time.monotonic()
+        hit = self._memo.get(key)
+        if hit is not None and now - hit[0] < ttl:
+            return hit[1]
+        value = fn()
+        self._memo[key] = (now, value)
+        return value
+
+    @staticmethod
+    def _revenue_per_ccr(w: dict[str, Any]) -> float:
+        good = w["count"] - w["bad"]
+        return float(w["revenue_micros"]) / good if good > 0 else 0.0
+
+    def impact(self, revenue_per_ccr: float | None = None) -> dict[str, Any]:
+        """The last minute of edge SLIs in money and customers. Revenue at risk is an estimate:
+        failed CCRs times the average revenue of a successful CCR over the last 10 minutes."""
+        if revenue_per_ccr is None:
+            revenue_per_ccr = self._revenue_per_ccr(
+                self.recorder.window(600, latency=False, subscribers=False)
+            )
+        w = self.recorder.window(60, latency=False)
+        bad_ratio = w["bad"] / w["count"] if w["count"] else 0.0
+        return {
+            "window_s": 60,
+            "ccr": w["count"],
+            "failed_ccr": w["bad"],
+            "slow_ccr": w["slow"],
+            "success_pct": round(100 * (1 - bad_ratio), 3),
+            "revenue_per_min_brl": round(brl(w["revenue_micros"]), 2),
+            "revenue_at_risk_per_min_brl": round(brl(w["bad"] * revenue_per_ccr), 2),
+            "revenue_at_risk_pct": round(100 * bad_ratio, 2),
+            "affected_subscribers": w["affected_subscribers"],
+            "active_subscribers": w["subscribers"],
+            "at_scale_brl_per_min": at_scale_brl_per_min(bad_ratio),
+            "reference_annual_revenue_brl": REFERENCE_ANNUAL_REVENUE_BRL,
+        }
+
+    def incidents_view(self) -> dict[str, Any]:
+        return self.incidents.snapshot(time.time())
+
+    async def _live_loop(self) -> None:
+        """Once per second, just after the second boundary: incidents, business impact and the
+        frame pushed to every open console."""
+        while True:
+            await asyncio.sleep(1.05 - time.time() % 1)
+            try:
+                self._live_tick()
+            except Exception:
+                log.exception("demo live tick failed")
+
+    def _live_tick(self) -> None:
+        now = time.time()
+        self._expire_challenge(now)
+        slo = self.slo()
+        revenue_per_ccr = self._revenue_per_ccr(self.recorder.window(600, latency=False, subscribers=False))
+        w5 = self.recorder.window(5, latency=False, subscribers=False)
+        running = self.challenge.id if self.challenge is not None and self.challenge.running else None
+        seconds = self.recorder.completed(6)
+        for kind, text in self.incidents.observe(now, seconds, w5, slo["firing"], revenue_per_ccr, running):
+            self.event(kind, text)
+        self.pulse = self._build_pulse(now, slo, revenue_per_ccr)
+        self.pulse_frame = b"data: " + json.dumps(self.pulse, separators=(",", ":")).encode() + b"\n\n"
+        done, self._pulse_event = self._pulse_event, asyncio.Event()
+        done.set()
+
+    async def wait_pulse(self, timeout: float) -> bool:
+        """Wait for the next frame; False on timeout (the caller sends a keep-alive)."""
+        try:
+            await asyncio.wait_for(self._pulse_event.wait(), timeout)
+        except TimeoutError:
+            return False
+        return True
+
+    def _build_pulse(self, now: float, slo: dict[str, Any], revenue_per_ccr: float) -> dict[str, Any]:
+        w10 = self.recorder.window(10, subscribers=False)
+        impact = self.impact(revenue_per_ccr)
+        firing = slo["firing"]
+        last = self.incidents.history[-1] if self.incidents.history else None
+        return {
+            "t": round(now, 3),
+            "viewers": self.viewers.online,
+            "kpi": {"tps": w10["tps"], "success_pct": impact["success_pct"], "p99_ms": w10["p99_ms"]},
+            "health": {
+                "nodes_up": sum(1 for n in self.nodes.values() if n.ready),
+                "nodes": len(self.nodes),
+                "degraded": any(n.gy.fault_delay or n.gy.fault_error_ratio for n in self.nodes.values()),
+                "alerts": len(firing),
+                "pages": sum(1 for a in firing if a["severity"] == "page"),
+                "alert_names": sorted({str(a["alert"]) for a in firing}),
+            },
+            "impact": impact,
+            "incident": self.incidents.current.to_dict(now) if self.incidents.current else None,
+            "last_incident": last.to_dict(now) if last else None,
+            "incident_stats": self.incidents.stats(),
+            "challenge": self.challenge.public(now) if self.challenge else None,
+            "events": list(self.events)[:12],
+        }
 
     # ----------------------------------------------------------------------------- SLO
     DEMO_ALERTS = (
@@ -1066,8 +1401,12 @@ class DemoPlatform:
     }
 
     def slo(self) -> dict[str, Any]:
-        windows = {w: self.recorder.window(int(w[:-1])) for a in self.DEMO_ALERTS for w in (a.long, a.short)}
-        full = self.recorder.window(600)
+        windows = {
+            w: self.recorder.window(int(w[:-1]), latency=False, subscribers=False)
+            for a in self.DEMO_ALERTS
+            for w in (a.long, a.short)
+        }
+        full = self.recorder.window(600, latency=False, subscribers=False)
         out_slos = []
         firing: list[dict[str, Any]] = []
         for name, objective, key in self.SLOS:

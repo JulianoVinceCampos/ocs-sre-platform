@@ -9,6 +9,7 @@ from collections import deque
 from pathlib import Path
 
 from ocs.demo.app import build_api
+from ocs.demo.live import IncidentTracker, RateLimiter, clean_cid, operator_handle
 from ocs.demo.platform import DemoPlatform, DemoSettings, EdgeRecorder, _writable_dir, is_bad
 from ocs.observability.http import Request
 from tests.helpers import CONFIG
@@ -42,6 +43,72 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(w["by_node"], {"ocs-a": 100, "ocs-b": 1})
         series = rec.series(3)  # second 1001 is still being counted: not plotted yet
         self.assertEqual([(p["t"], p["tps"]) for p in series], [(998, 0), (999, 0), (1000, 100)])
+
+
+class LiveTests(unittest.TestCase):
+    def test_operator_handle_is_stable_and_anonymous(self) -> None:
+        self.assertEqual(operator_handle("browser-0001"), operator_handle("browser-0001"))
+        self.assertEqual(operator_handle(None), "Operador anônimo")
+        self.assertIsNone(clean_cid("<script>alert(1)</script>"))
+        self.assertIsNone(clean_cid("short"))
+        self.assertEqual(clean_cid("browser-0001"), "browser-0001")
+
+    def test_rate_limiter_per_client_and_global(self) -> None:
+        now = [0.0]
+        limit = RateLimiter(per_key=2, global_limit=3, window=60, clock=lambda: now[0])
+        self.assertEqual([limit.allow("a"), limit.allow("a"), limit.allow("a")], [True, True, False])
+        self.assertTrue(limit.allow("b"))
+        self.assertFalse(limit.allow("c"))  # global ceiling reached
+        now[0] = 61
+        self.assertTrue(limit.allow("a"))
+
+    def test_incident_lifecycle_from_edge_slis(self) -> None:
+        clock = [1000.0]
+        rec = EdgeRecorder(clock=lambda: clock[0])
+        tracker = IncidentTracker()
+        events: list[tuple[str, str]] = []
+        sub = 0
+        for t in range(1000, 1041):
+            clock[0] = float(t)
+            for i in range(10):
+                sub += 1
+                failing = 1010 <= t < 1020 and i < 5  # half of the CCRs fail for 10 s
+                rec.record(5012 if failing else 2001, 2.0, "ocs-a.ocs.lab", f"55119{sub:06d}")
+            if t == 1019:
+                tracker.note(1019.5, "fix", "ocs-a: todas as falhas removidas", "Tatu Vigilante")
+            now = t + 1.05  # the live loop runs just after each second closes
+            clock[0] = now
+            firing = (
+                [{"alert": "OCSAvailabilityBudgetBurnFast", "severity": "page"}] if 1014 <= now < 1021 else []
+            )
+            w5 = rec.window(5, latency=False, subscribers=False)
+            events += tracker.observe(now, rec.completed(6), w5, firing, 100.0)
+
+        self.assertIsNone(tracker.current)
+        inc = tracker.history[-1].to_dict(clock[0])
+        self.assertEqual(inc["started_at"], 1010.0)
+        self.assertAlmostEqual(inc["ttd_s"], 4.0, delta=0.2)
+        self.assertEqual(inc["detected_by"], "OCSAvailabilityBudgetBurnFast")
+        self.assertEqual(inc["ttr_s"], 10.0)  # healthy from second 1020 on
+        self.assertEqual((inc["failed_ccr"], inc["affected_subscribers"]), (50, 50))
+        self.assertEqual(inc["resolved_by"], "Tatu Vigilante")
+        self.assertEqual(inc["kind"], "disponibilidade")
+        self.assertEqual([k for k, _ in events], ["incident", "incident", "recovery"])
+        self.assertEqual(tracker.stats()["mttr_s"], 10.0)
+
+    def test_one_second_stall_is_not_an_incident(self) -> None:
+        clock = [1000.0]
+        rec = EdgeRecorder(clock=lambda: clock[0])
+        tracker = IncidentTracker()
+        for t in range(1000, 1020):
+            clock[0] = float(t)
+            for i in range(10):
+                rec.record(2001, 400.0 if t == 1010 else 2.0, "ocs-a.ocs.lab", f"55119{i:06d}")
+            clock[0] = t + 1.05
+            w5 = rec.window(5, latency=False, subscribers=False)
+            self.assertEqual(tracker.observe(clock[0], rec.completed(6), w5, [], 100.0), [])
+        self.assertIsNone(tracker.current)
+        self.assertEqual(len(tracker.history), 0)
 
 
 class DataDirTests(unittest.TestCase):
@@ -80,11 +147,12 @@ class DemoPlatformTests(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def call(
-        self, method: str, path: str, body: dict | None = None, query: str = ""
+        self, method: str, path: str, body: dict | None = None, query: str = "", cid: str | None = None
     ) -> tuple[int, object]:
         from urllib.parse import parse_qs
 
-        req = Request(method, path, parse_qs(query), {}, json.dumps(body or {}).encode())
+        headers = {"x-operator-id": cid} if cid else {}
+        req = Request(method, path, parse_qs(query), headers, json.dumps(body or {}).encode())
         resp = await self.api.dispatch(req)
         payload = json.loads(resp.body) if resp.content_type.startswith("application/json") else resp.body
         return resp.status, payload
@@ -172,13 +240,83 @@ class DemoPlatformTests(unittest.IsolatedAsyncioTestCase):
         await self.call("POST", "/api/chaos", {"target": "ocs-b", "action": "start"})
         await self.wait_for(lambda: all(u["up"] for u in self.p.dra.snapshot()), timeout=10)
 
-        await self.call("POST", "/api/chaos", {"target": "ocs-a", "action": "errors", "value": 100})
-        await self.call("POST", "/api/chaos", {"target": "ocs-b", "action": "errors", "value": 100})
+        cid = "breaker-0001"
+        await self.call("POST", "/api/chaos", {"target": "ocs-a", "action": "errors", "value": 100}, cid=cid)
+        await self.call("POST", "/api/chaos", {"target": "ocs-b", "action": "errors", "value": 100}, cid=cid)
+        self.assertEqual(self.p.events[0]["actor"], operator_handle(cid))
         await asyncio.sleep(1.5)
         _, slo = await self.call("GET", "/api/slo")
         self.assertIn("OCSAvailabilityBudgetBurnFast", {a["alert"] for a in slo["firing"]})  # type: ignore[index]
+
+        # The live loop opens an incident from the SLIs and the paging alert detects it.
+        await self.wait_for(lambda: bool(self.p.incidents.current and self.p.incidents.current.detected_at))
+        _, pulse = await self.call("GET", "/api/pulse")
+        impact = pulse["impact"]  # type: ignore[index]
+        self.assertGreater(impact["failed_ccr"], 0)
+        self.assertGreater(impact["affected_subscribers"], 0)
+        self.assertEqual(pulse["incident"]["status"], "open")  # type: ignore[index]
+        self.assertTrue(any(e["kind"] == "fault" for e in pulse["incident"]["timeline"]))  # type: ignore[index]
         for node in ("ocs-a", "ocs-b"):
             await self.call("POST", "/api/chaos", {"target": node, "action": "heal"})
+
+    async def test_on_call_challenge(self) -> None:
+        await self.wait_for(lambda: self.p.recorder.totals["count"] > 20)
+        status, started = await self.call("POST", "/api/challenge", cid="player-0001")
+        self.assertEqual(status, 200, started)
+        ch = self.p.challenge
+        assert ch is not None
+        self.assertNotIn("node", started["challenge"])  # type: ignore[index]
+        status, _ = await self.call("POST", "/api/challenge", cid="player-0002")
+        self.assertEqual(status, 409)  # one challenge at a time
+
+        _, ov = await self.call("GET", "/api/overview")
+        self.assertTrue(all(n["fault_hidden"] and n["fault_error_pct"] is None for n in ov["nodes"]))  # type: ignore[index]
+        status, _ = await self.call("POST", "/api/chaos", {"target": "ocs-a", "action": "crash"})
+        self.assertEqual(status, 409)  # only healing is allowed while the pager is taken
+        status, _ = await self.call("POST", "/api/traffic", {"sps": 0})
+        self.assertEqual(status, 409)
+
+        wrong = next(n for n in self.p.nodes if n != ch.node)
+        await self.call("POST", "/api/chaos", {"target": wrong, "action": "heal"}, cid="player-0001")
+        self.assertEqual(ch.mistakes, 1)
+        _, ov = await self.call(
+            "POST", "/api/chaos", {"target": ch.node, "action": "heal"}, cid="player-0001"
+        )
+        self.assertEqual(ov["challenge"]["status"], "solved")  # type: ignore[index]
+        self.assertEqual(ov["challenge"]["node"], ch.node)  # type: ignore[index]
+        node = self.p.nodes[ch.node]
+        self.assertEqual((node.gy.fault_delay, node.gy.fault_error_ratio), (0.0, 0.0))
+        _, view = await self.call("GET", "/api/challenge")
+        best = view["leaderboard"][0]  # type: ignore[index]
+        self.assertEqual((best["handle"], best["mistakes"]), (operator_handle("player-0001"), 1))
+        self.assertGreaterEqual(best["score_s"], 20)
+
+    async def test_live_stream_over_http(self) -> None:
+        server = await self.api.start("127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"GET /api/stream?cid=viewer-0001 HTTP/1.1\r\nHost: test\r\n\r\n")
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+        self.assertIn(b"text/event-stream", head)
+        self.assertNotIn(b"content-length", head.lower())
+        hello = await asyncio.wait_for(reader.readuntil(b"\n\n"), 5)
+        self.assertIn(b"event: hello", hello)
+        handle = json.loads(hello.split(b"data: ", 1)[1])["handle"]
+        self.assertEqual(handle, operator_handle("viewer-0001"))
+        frame = await asyncio.wait_for(reader.readuntil(b"\n\n"), 5)
+        pulse = json.loads(frame.removeprefix(b"data: "))
+        self.assertTrue({"impact", "health", "incident", "challenge", "events"} <= pulse.keys())
+        self.assertEqual(self.p.viewers.online, 1)
+        frame = await asyncio.wait_for(reader.readuntil(b"\n\n"), 5)  # one frame per second
+        self.assertGreaterEqual(json.loads(frame.removeprefix(b"data: "))["viewers"], 1)
+        writer.close()
+        await self.wait_for(lambda: self.p.viewers.online == 0)
+        server.close()
+
+    async def test_write_endpoints_are_rate_limited(self) -> None:
+        codes = [(await self.call("POST", "/api/traffic", {"sps": 3}))[0] for _ in range(21)]
+        self.assertEqual(codes[:20], [200] * 20)
+        self.assertEqual(codes[20], 429)
 
     async def test_autoheal_after_visitors_leave_it_broken(self) -> None:
         await self.call("POST", "/api/chaos", {"target": "ocs-a", "action": "crash"})

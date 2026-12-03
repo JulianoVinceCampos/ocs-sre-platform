@@ -11,7 +11,7 @@ import contextlib
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -30,8 +30,10 @@ REASONS = {
     403: "Forbidden",
     404: "Not Found",
     405: "Method Not Allowed",
+    409: "Conflict",
     411: "Length Required",
     413: "Payload Too Large",
+    429: "Too Many Requests",
     500: "Internal Server Error",
     503: "Service Unavailable",
 }
@@ -45,6 +47,7 @@ class Request:
     headers: dict[str, str]
     body: bytes
     params: dict[str, str] = field(default_factory=dict)
+    peer: str = ""  # remote address of the TCP connection (a proxy, when there is one)
 
     def json(self) -> Any:
         return json.loads(self.body or b"{}")
@@ -68,6 +71,14 @@ class Response:
         if detail:
             body["detail"] = detail
         return cls(status, json.dumps(body).encode(), "application/problem+json")
+
+
+@dataclass(slots=True)
+class StreamResponse(Response):
+    """A response written chunk by chunk until the iterator ends or the client goes away
+    (Server-Sent Events). It has no Content-Length, so the connection closes at the end."""
+
+    stream: AsyncIterator[bytes] | None = None
 
 
 Handler = Callable[[Request], Awaitable[Response]]
@@ -129,8 +140,13 @@ class HttpServer:
                     return
                 body = await reader.readexactly(length) if length else b""
                 url = urlsplit(target)
+                peer = writer.get_extra_info("peername")
                 req = Request(method.upper(), url.path, parse_qs(url.query), headers, body)
+                req.peer = str(peer[0]) if isinstance(peer, tuple) and peer else ""
                 resp = await self.dispatch(req)
+                if isinstance(resp, StreamResponse) and resp.stream is not None:
+                    await self._stream(writer, resp, resp.stream)
+                    return
                 close = headers.get("connection", "").lower() == "close" or version == "HTTP/1.0"
                 await self._send(writer, resp, close=close)
                 if close:
@@ -151,6 +167,30 @@ class HttpServer:
         head.append("Connection: close" if close else "Connection: keep-alive")
         writer.write(("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + resp.body)
         await writer.drain()
+
+    @staticmethod
+    async def _stream(writer: asyncio.StreamWriter, resp: Response, stream: AsyncIterator[bytes]) -> None:
+        reason = REASONS.get(resp.status, "Unknown")
+        head = [f"HTTP/1.1 {resp.status} {reason}", f"Content-Type: {resp.content_type}"]
+        head.extend(f"{k}: {v}" for k, v in resp.headers.items())
+        head.append("Connection: close")
+        try:
+            writer.write(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
+            await writer.drain()
+            async for chunk in stream:
+                if writer.is_closing():  # the client went away; stop producing
+                    break
+                writer.write(chunk)
+                await writer.drain()
+        except OSError:  # ConnectionResetError, BrokenPipeError: the client left mid-stream
+            pass
+        except Exception:
+            log.exception("http stream failed")
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                with contextlib.suppress(Exception):
+                    await aclose()
 
 
 def admin_routes(

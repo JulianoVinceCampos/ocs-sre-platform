@@ -26,6 +26,27 @@ divulgar a URL.
 - O teste de carga é limitado a 3.000 sessões e 100 conexões simultâneas por execução.
 - Assinantes sintéticos sem saldo recebem recarga automática, então o tráfego de fundo não
   degenera em 4012 com o passar das horas.
+- As ações têm **limite por visitante e global** (por minuto): caos e tráfego 20 por visitante e 240
+  no total, desafio do plantão 4 e 30, teste de carga 3 e 10, demais escritas 120 e 1.500. Acima
+  disso a API responde 429 com `Retry-After`. O visitante é identificado pelo primeiro endereço de
+  `X-Forwarded-For`, que as plataformas acima preenchem.
+- Durante o desafio do plantão só **Curar** é aceito, e a auto-cura espera o desafio acabar.
+
+## Tempo real e prévia de link
+
+A console recebe um quadro por segundo em `GET /api/stream` (Server-Sent Events). Funciona atrás
+dos proxies de Render, Hugging Face e Koyeb sem configuração: a resposta sai com
+`Cache-Control: no-cache, no-transform` e `X-Accel-Buffering: no`, manda `: keep-alive` a cada
+15 s e fecha depois de 10 minutos (o navegador reconecta sozinho em 3 s). São no máximo 300
+conexões simultâneas; acima disso, e se o proxy cortar o stream, a console passa a consultar
+`/api/pulse` a cada 2 s, sem o visitante perceber. Para forçar esse modo (um proxy que segura o
+stream, ou capturas de tela headless, que não terminam com um stream aberto), abra
+`$URL/?poll`.
+
+As tags Open Graph (`og:title`, `og:description`, `og:image` com `static/og.png` 1200×630) usam o
+endereço por onde a página foi pedida, para que LinkedIn, WhatsApp e Slack mostrem a prévia. No
+Hugging Face, divulgue o endereço direto do Space (`https://<conta>-<space>.hf.space`), não a
+página `huggingface.co/spaces/...`, que envolve a console num iframe e tem a própria prévia.
 
 ## Variáveis de ambiente
 
@@ -103,7 +124,11 @@ URL=https://sua-url
 curl -fsS $URL/healthz                 # ok
 curl -fsS $URL/readyz                  # ready (há pelo menos um OCS conectado ao DRA)
 curl -fsS $URL/api/overview | head -c 300
+curl -fsSN --max-time 4 $URL/api/stream | head -c 400   # event: hello e um quadro por segundo
+curl -fsS $URL/ | grep -o 'og:image" content="[^"]*'     # deve começar com a URL pública
 ```
 
 Na console, a página **Visão geral** deve mostrar vazão acima de zero em poucos segundos, os dois
-nós em verde na topologia e "OCS 2/2 no ar" na barra de estado.
+nós em verde na topologia, "OCS 2/2 no ar" na barra de estado e "ao vivo" no topo. Para conferir a
+prévia antes de postar, cole a URL no
+[Post Inspector do LinkedIn](https://www.linkedin.com/post-inspector/).

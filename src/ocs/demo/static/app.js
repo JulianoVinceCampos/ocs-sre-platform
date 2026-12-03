@@ -49,8 +49,19 @@ function toast(msg, kind = '') {
   toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
+// Random id for this browser: the server turns it into an anonymous nickname ("Tatu Vigilante")
+// that other visitors see next to the actions taken from here. Nothing personal is sent.
+const CID = (() => {
+  const ok = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v);
+  try { const v = localStorage.getItem('ocs-operator'); if (ok(v)) return v; } catch { /* storage unavailable */ }
+  const raw = window.crypto && crypto.randomUUID ? crypto.randomUUID() : `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+  const v = raw.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  try { localStorage.setItem('ocs-operator', v); } catch { /* ignore */ }
+  return v;
+})();
+
 async function request(method, path, body) {
-  const opts = { method, headers: { Accept: 'application/json' } };
+  const opts = { method, headers: { Accept: 'application/json', 'X-Operator-Id': CID } };
   if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   const res = await fetch(path, opts);
   const ct = res.headers.get('content-type') || '';
@@ -70,6 +81,51 @@ function setLive(ok) {
   $('#live-text').textContent = ok ? 'ao vivo' : 'sem conexão';
   if (ok) $('#live-time').textContent = new Date().toLocaleTimeString('pt-BR', { hour12: false });
 }
+
+// mm:ss for the challenge clock
+const mmss = (s) => { s = Math.max(0, Math.floor(s)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+// Offset from the incident start, rounded so -0.4 s reads "0 s"
+const offs = (s) => { const o = Math.round(s); return `${o > 0 ? '+' : o < 0 ? '−' : ''}${Math.abs(o)} s`; };
+const secs = (s) => (s === null || s === undefined ? '—' : `${fmt.num(s, s < 10 ? 1 : 0)} s`);
+
+// Re-render a block only when its shape changes; values that tick every second go to [data-f]
+// fields, so buttons inside it are not replaced under the user's pointer.
+function patch(el, key, build, fields = {}) {
+  if (!el) return;
+  if (el._key !== key) { el._key = key; el.innerHTML = build(); }
+  for (const [k, v] of Object.entries(fields)) {
+    const f = el.querySelector(`[data-f="${k}"]`);
+    if (f && f.textContent !== v) f.textContent = v;
+  }
+}
+
+// Activity from everyone watching: incidents opening and closing, other visitors' actions.
+function notify(text, kind = 'info', who = '') {
+  const box = $('#notify');
+  const item = document.createElement('div');
+  item.className = `note ${kind}`;
+  item.innerHTML = `${who ? `<span class="who">${esc(who)}</span>` : ''}<span>${esc(text)}</span>`;
+  box.prepend(item);
+  while (box.children.length > 3) box.lastChild.remove();
+  setTimeout(() => { item.classList.add('out'); setTimeout(() => item.remove(), 400); }, 6500);
+}
+
+const share = {
+  url: () => `${location.origin}/`,
+  linkedin() { window.open(`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(share.url())}`, '_blank', 'noopener'); },
+  async copy(text, box) {
+    try { await navigator.clipboard.writeText(text); toast('Texto copiado. Cole no post.'); return; } catch { /* clipboard blocked (iframe, http) */ }
+    if (box) { box.focus(); box.select(); toast('Selecionei o texto: use Ctrl+C', 'error'); }
+  },
+  box(text) {
+    return `<div class="share-box"><textarea readonly id="share-text">${esc(text)}</textarea>
+      <div class="btn-row"><button class="btn primary" data-share="copy">${icon('copy')}Copiar texto</button><button class="btn" data-share="linkedin">${icon('share')}Compartilhar no LinkedIn</button></div></div>`;
+  },
+  bind(root, text) {
+    $$('[data-share="copy"]', root).forEach((b) => b.addEventListener('click', () => share.copy(text, $('#share-text', root))));
+    $$('[data-share="linkedin"]', root).forEach((b) => b.addEventListener('click', () => share.linkedin()));
+  },
+};
 
 // ------------------------------------------------------------------------------ detail drawer
 const sheet = $('#sheet');
@@ -207,7 +263,7 @@ function bars(el, entries, { color, format = (v) => v, label = (k) => k, cls } =
 }
 
 // ------------------------------------------------------------------------------ app state and shell
-const state = { view: 'overview', info: null, overview: null, overviewAt: 0, slo: null, sloAt: 0, startedAt: 0, version: '' };
+const state = { view: 'overview', info: null, overview: null, overviewAt: 0, slo: null, sloAt: 0, startedAt: 0, version: '', pulse: null, celebrated: 0 };
 
 const NAV = {
   overview: ['Monitoramento', 'Visão geral'],
@@ -231,30 +287,44 @@ function renderUptime() {
   $('#sb-version').textContent = `versão ${state.version}`;
 }
 
+// A node is judged by what it does (error and slow ratios at the edge), not only by the faults
+// someone injected: that is how an on-call engineer sees it, and it still works while the
+// challenge keeps the injected fault secret.
+function nodeHealth(n) {
+  if (!n.up) return ['bad', 'Fora do ar', 'down'];
+  const sick = (n.err_pct_10s || 0) >= 2 || (n.slow_pct_10s || 0) >= 10;
+  if (sick || n.fault_delay_ms || n.fault_error_pct) return ['warn', 'Degradado', 'degraded'];
+  return ['ok', 'Operacional', 'up'];
+}
+
 const shell = {
-  // Header badges and the status bar come from the same endpoints the pages use; a page that
-  // already fetched them this tick is not asked again.
+  // Header badges and the status bar come from the live stream when it is connected, otherwise
+  // from the same endpoints the pages use; a page that already fetched them is not asked again.
   async refresh(maxAge) {
     const now = Date.now();
     const jobs = [];
     if (now - state.overviewAt > maxAge) jobs.push(api.get('/api/overview').then((ov) => { state.overview = ov; state.overviewAt = Date.now(); }));
-    if (now - state.sloAt > maxAge) jobs.push(api.get('/api/slo').then((s) => { state.slo = s; state.sloAt = Date.now(); }));
+    if (!live.connected && now - state.sloAt > maxAge) jobs.push(api.get('/api/slo').then((s) => { state.slo = s; state.sloAt = Date.now(); }));
     await Promise.all(jobs);
     this.render();
+  },
+  alerts(n, pages, names) {
+    ['#alert-badge', '#nav-alerts', '#bnav-alerts'].forEach((id) => { const b = $(id); b.hidden = !n; b.textContent = n; });
+    $('#alert-btn').setAttribute('aria-label', n ? `${plural(n, 'alerta disparado', 'alertas disparados')}${pages ? `, ${pages} page` : ''}` : 'Nenhum alerta disparado');
+    $('#alert-btn').title = n ? names.join(', ') : 'Nenhum alerta disparado';
   },
   render() {
     const ov = state.overview;
     const slo = state.slo;
-    if (slo) {
-      const n = slo.firing.length;
-      const pages = slo.firing.filter((a) => a.severity === 'page').length;
-      ['#alert-badge', '#nav-alerts', '#bnav-alerts'].forEach((id) => { const b = $(id); b.hidden = !n; b.textContent = n; });
-      $('#alert-btn').setAttribute('aria-label', n ? `${plural(n, 'alerta disparado', 'alertas disparados')}${pages ? `, ${pages} page` : ''}` : 'Nenhum alerta disparado');
-      $('#alert-btn').title = n ? slo.firing.map((a) => a.alert).join(', ') : 'Nenhum alerta disparado';
+    if (live.connected && state.pulse) {
+      const h = state.pulse.health;
+      this.alerts(h.alerts, h.pages, h.alert_names);
+    } else if (slo) {
+      this.alerts(slo.firing.length, slo.firing.filter((a) => a.severity === 'page').length, slo.firing.map((a) => a.alert));
     }
     if (ov) {
       const up = ov.nodes.filter((x) => x.up).length;
-      const degraded = ov.nodes.some((x) => x.up && (x.fault_delay_ms || x.fault_error_pct));
+      const degraded = ov.nodes.some((x) => x.up && nodeHealth(x)[0] !== 'ok');
       const tone = up < ov.nodes.length ? 'bad' : degraded ? 'warn' : 'ok';
       $('#st-nodes').innerHTML = `<span class="dot ${tone}"></span>OCS ${up}/${ov.nodes.length} no ar${degraded ? ' · degradado' : ''}`;
       const ups = ov.dra.upstreams;
@@ -282,15 +352,18 @@ const overview = {
       min: 60, yfmt: (v) => `${nf(0).format(v)} ms`, threshold: { value: 50, color: css('--warn'), label: 'SLO 50 ms' },
     });
     $('#chart-legend').innerHTML = `<span class="legend"><span><i style="background:${css('--accent')}"></i>req/s</span><span><i style="background:${css('--bad')}"></i>erros</span><span><i style="background:${css('--accent-2')}"></i>p99</span></span>`;
+    impact.render(state.pulse);
     this.topology(ov);
     this.nodes(ov);
     const zones = Object.entries(ov.revenue_by_zone);
     $('#rev-total').textContent = fmt.brl(zones.reduce((a, [, v]) => a + v, 0));
     bars($('#rev-zone'), zones, { format: brl, label: (k) => ZONES[k] || k, color: 'var(--ok)' });
     bars($('#rc-dist'), Object.entries(ov.result_codes_60s), { format: fmt.int, label: rcLabel, cls: rcClass });
-    const kind = (k) => (k === 'chaos' ? 'bad' : k === 'load' ? 'info' : 'ok');
-    $('#events').innerHTML = ov.events.map((e) => `<li><span class="when">${fmt.clock(e.t)}</span><span class="pill ${kind(e.kind)}">${esc(e.kind)}</span><span>${esc(e.text)}</span></li>`).join('') || '<li class="muted">Nenhum evento.</li>';
+    $('#events').innerHTML = ov.events.map(eventRow).join('') || '<li class="muted">Nenhum evento.</li>';
     const slider = $('#traffic');
+    const locked = ov.challenge && ov.challenge.status === 'running';
+    slider.disabled = Boolean(locked);
+    slider.title = locked ? 'Fixo durante o desafio do plantão' : '';
     if (document.activeElement !== slider) { slider.value = ov.traffic_sps; $('#traffic-val').textContent = ov.traffic_sps; }
     setUptime(ov.version, ov.uptime_s);
   },
@@ -320,30 +393,33 @@ const overview = {
   nodes(ov) {
     const share = ov.by_node_60s;
     const total = Object.values(share).reduce((a, b) => a + b, 0) || 0;
-    const state3 = (n) => (!n.up ? ['bad', 'Fora do ar'] : n.fault_delay_ms || n.fault_error_pct ? ['warn', 'Degradado'] : ['ok', 'Operacional']);
-    const fault = (n) => [n.fault_delay_ms ? `+${n.fault_delay_ms} ms` : '', n.fault_error_pct ? `${fmt.num(n.fault_error_pct, n.fault_error_pct % 1 ? 1 : 0)}% 5012` : ''].filter(Boolean).join(' · ') || '<span class="muted">—</span>';
+    const fault = (n) => (n.fault_hidden ? '<span class="pill warn">oculta · desafio</span>'
+      : [n.fault_delay_ms ? `+${n.fault_delay_ms} ms` : '', n.fault_error_pct ? `${fmt.num(n.fault_error_pct, n.fault_error_pct % 1 ? 1 : 0)}% 5012` : ''].filter(Boolean).join(' · ') || '<span class="muted">—</span>');
+    const ratio = (v, warnAt) => (!v ? '<span class="muted">0%</span>' : `<span class="pill ${v >= warnAt * 5 ? 'bad' : v >= warnAt ? 'warn' : ''}">${fmt.num(v, v % 1 ? 1 : 0)}%</span>`);
     const rows = ov.nodes.map((n) => {
-      const [cls, label] = state3(n);
+      const [cls, label] = nodeHealth(n);
       const pct = total ? Math.round(((share[n.origin_host] || 0) / total) * 100) : 0;
-      return `<tr><td class="strong"><span class="mono">${esc(n.name)}</span><span class="cell-sub">OCS · Gy/Ro + Nchf</span></td>
-        <td class="mono">${esc(n.origin_host)}</td><td><span class="status ${cls}">${label}</span></td>
+      return `<tr><td class="strong"><span class="mono">${esc(n.name)}</span><span class="cell-sub mono">${esc(n.origin_host)}</span></td>
+        <td><span class="status ${cls}">${label}</span></td>
+        <td class="num">${n.up ? ratio(n.err_pct_10s, 2) : '—'}</td><td class="num">${n.up ? ratio(n.slow_pct_10s, 10) : '—'}</td>
         <td class="num">${fmt.int(n.active_sessions)}</td><td class="num">${fmt.int(n.peers)}</td><td class="num">${fmt.int(n.requests)}</td><td class="num">${fmt.int(n.cdrs)}</td>
         <td>${fault(n)}</td><td><div class="share"><div class="track"><div class="fill" style="width:${pct}%"></div></div><span class="num">${pct}%</span></div></td></tr>`;
     }).join('');
     const ups = ov.dra.upstreams;
     const upOk = ups.filter((u) => u.up).length;
-    const dra = `<tr><td class="strong"><span class="mono">dra</span><span class="cell-sub">Diameter Routing Agent</span></td>
-      <td class="mono">${esc(ov.dra.origin_host)}</td><td><span class="status ${upOk === ups.length ? 'ok' : 'warn'}">${upOk === ups.length ? 'Operacional' : 'Failover'}</span></td>
+    const dra = `<tr><td class="strong"><span class="mono">dra</span><span class="cell-sub mono">${esc(ov.dra.origin_host)}</span></td>
+      <td><span class="status ${upOk === ups.length ? 'ok' : 'warn'}">${upOk === ups.length ? 'Operacional' : 'Failover'}</span></td>
+      <td class="num muted">—</td><td class="num muted">—</td>
       <td class="num muted">—</td><td class="num">${fmt.int(upOk)}/${fmt.int(ups.length)}</td><td class="num muted">—</td><td class="num muted">—</td>
       <td class="muted">${plural(ov.dra.clients, 'cliente', 'clientes')} · porta ${ov.dra.port}</td><td><span class="muted small">${ups.map((u) => `${esc(u.name.split('.')[0])} ${u.up ? `${fmt.int(u.inflight)} em voo` : 'sem conexão'}`).join(' · ')}</span></td></tr>`;
-    $('#nodes').innerHTML = `<table><thead><tr><th>Nó</th><th>Origin-Host</th><th>Situação</th><th class="num">Sessões</th><th class="num">Peers</th><th class="num">Requisições</th><th class="num">CDRs</th><th>Falha injetada</th><th>Tráfego 60 s</th></tr></thead><tbody>${rows}${dra}</tbody></table>`;
+    $('#nodes').innerHTML = `<table><thead><tr><th>Nó</th><th>Situação</th><th class="num" title="CCRs com falha nos últimos 10 s">Erros 10 s</th><th class="num" title="CCRs acima de 50 ms nos últimos 10 s">Lentas 10 s</th><th class="num">Sessões</th><th class="num">Peers</th><th class="num">Requisições</th><th class="num">CDRs</th><th>Falha injetada</th><th>Tráfego 60 s</th></tr></thead><tbody>${rows}${dra}</tbody></table>`;
   },
   topology(ov) {
     const share = ov.by_node_60s;
     const total = Object.values(share).reduce((a, b) => a + b, 0) || 1;
     const node = (name) => ov.nodes.find((n) => n.name === name);
-    const status = (n) => (!n.up ? 'down' : n.fault_delay_ms || n.fault_error_pct ? 'degraded' : 'up');
-    const sub = (n) => (!n.up ? 'fora do ar' : `${plural(n.active_sessions, 'sessão', 'sessões')}${n.fault_delay_ms ? ` · +${n.fault_delay_ms} ms` : ''}${n.fault_error_pct ? ` · ${n.fault_error_pct}% 5012` : ''}`);
+    const status = (n) => nodeHealth(n)[2];
+    const sub = (n) => (!n.up ? 'fora do ar' : n.err_pct_10s >= 2 ? `${fmt.num(n.err_pct_10s, 0)}% com erro` : n.slow_pct_10s >= 10 ? `${fmt.num(n.slow_pct_10s, 0)}% lentas` : plural(n.active_sessions, 'sessão', 'sessões'));
     const up = Object.fromEntries(ov.dra.upstreams.map((u) => [u.name, u.up]));
     const a = node('ocs-a'); const b = node('ocs-b');
     const pa = Math.round(((share['ocs-a.ocs.lab'] || 0) / total) * 100);
@@ -366,6 +442,87 @@ const overview = {
     </svg>`;
   },
 };
+
+const EVENT_KIND = {
+  chaos: ['caos', 'bad'], load: ['carga', 'info'], info: ['info', 'ok'], challenge: ['desafio', 'warn'], incident: ['incidente', 'bad'], recovery: ['recuperado', 'ok'],
+};
+function eventRow(e) {
+  const [label, cls] = EVENT_KIND[e.kind] || [e.kind, ''];
+  const me = e.actor && e.actor === live.handle;
+  const who = e.actor && (me || !e.text.startsWith(e.actor)) ? `<span class="actor">${esc(me ? `${e.actor} (você)` : e.actor)}</span>` : '';
+  return `<li><span class="when">${fmt.clock(e.t)}</span><span class="pill ${cls}">${label}</span><span>${who}${esc(e.text)}</span></li>`;
+}
+
+// ------------------------------------------------------------------------------ business impact (live)
+const impact = {
+  render(p) {
+    const i = p && p.impact;
+    if (!i) return;
+    const risk = i.failed_ccr > 0;
+    const tone = !risk ? 'good' : i.revenue_at_risk_pct >= 2 ? 'bad' : 'warn';
+    const cards = [
+      ['rev', 'Receita tarifada', fmt.brl(i.revenue_per_min_brl), 'por minuto, agora', ''],
+      ['risk', 'Receita em risco', fmt.brl(i.revenue_at_risk_per_min_brl), risk ? `${fmt.pct(i.revenue_at_risk_pct, 2)} das CCRs falhando` : 'nenhuma CCR falhando', tone],
+      ['subs', 'Clientes afetados', fmt.int(i.affected_subscribers), `de ${fmt.int(i.active_subscribers)} ativos no último minuto`, tone],
+      ['scale', 'Na escala de uma operadora', fmt.brl(i.at_scale_brl_per_min), 'por minuto, na mesma proporção sobre R$ 1 bi/ano de receita pré-paga', risk ? tone : ''],
+    ];
+    const fields = {};
+    cards.forEach(([id, , v, h]) => { fields[`${id}-v`] = v; fields[`${id}-h`] = h; });
+    patch($('#impact'), cards.map((c) => c[4]).join(), () => cards.map(([id, k, , , c]) => `<div class="stat ${c}"><div class="k">${k}</div><div class="v" data-f="${id}-v"></div><div class="h" data-f="${id}-h"></div></div>`).join(''), fields);
+
+    const inc = p.incident;
+    const st = p.incident_stats || {};
+    const el = $('#impact-status');
+    if (inc) {
+      patch(el, `inc-${inc.id}-${inc.detected_by || ''}`, () => `<span class="status bad">Incidente #${inc.id} em andamento</span><span data-f="d"></span>
+        <span>${inc.detected_by ? `detectado em ${secs(inc.ttd_s)} por <code>${esc(inc.detected_by)}</code>` : 'ainda não paginou'}</span>
+        <span class="spacer"></span><a class="btn small" href="#sre">${icon('alert')}Ver incidente</a>`,
+      { d: `há ${fmt.dur(Math.round(inc.duration_s))} · ${fmt.int(inc.failed_ccr)} CCRs com falha · ${fmt.brl(inc.revenue_at_risk_brl)} em risco` });
+    } else {
+      const last = p.last_incident;
+      patch(el, `ok-${last ? last.id : 0}-${st.mttr_s}-${st.mttd_s}`, () => `<span class="status ok">Operação normal</span>
+        ${last ? `<span>último incidente #${last.id}: recuperado em ${secs(last.ttr_s)}${last.resolved_by ? ` (${esc(last.resolved_by)})` : ''}</span>` : '<span class="muted">nenhum incidente desde que o contêiner subiu</span>'}
+        ${st.mttd_s ? `<span class="pill">MTTD médio ${secs(st.mttd_s)}</span>` : ''}${st.mttr_s ? `<span class="pill">MTTR médio ${secs(st.mttr_s)}</span>` : ''}
+        <span class="spacer"></span><button class="btn small primary" data-play>${icon('bell')}Quebrar e consertar</button>`);
+    }
+  },
+};
+$('#impact-status').addEventListener('click', (e) => { const b = e.target.closest('[data-play]'); if (b) challengeUi.start(b); });
+
+// ------------------------------------------------------------------------------ incident / challenge banner (every page)
+const banner = {
+  render(p) {
+    const el = $('#live-banner');
+    const ch = p.challenge;
+    const inc = p.incident;
+    const last = p.last_incident;
+    if (ch && ch.status === 'running') {
+      el.hidden = false;
+      el.className = 'live-banner warn';
+      patch(el, `ch-${ch.id}-${ch.mistakes}`, () => `${icon('bell')}<strong>Desafio do plantão #${ch.id}</strong><span class="timer" data-f="t"></span>
+        <span class="hide-sm">${esc(ch.started_by)} assumiu o pager. Um nó está doente: ache e cure.</span>
+        ${ch.mistakes ? `<span class="pill bad">+${ch.mistakes * ch.penalty_s} s de penalidade</span>` : ''}
+        <span class="spacer"></span><a class="btn small" href="#overview">Saúde dos nós</a><a class="btn small primary" href="#chaos">${icon('zap')}Curar</a>`, { t: mmss(ch.elapsed_s) });
+    } else if (inc) {
+      el.hidden = false;
+      el.className = 'live-banner bad';
+      patch(el, `inc-${inc.id}-${inc.detected_by || ''}`, () => `${icon('alert')}<strong>Incidente #${inc.id}</strong><span data-f="d"></span><span class="hide-sm" data-f="i"></span>
+        ${inc.detected_by ? `<span class="pill bad hide-sm">${esc(inc.detected_by)}</span>` : '<span class="pill warn hide-sm">ainda não paginou</span>'}
+        <span class="spacer"></span><a class="btn small" href="#sre">Ver</a>`,
+      { d: `${inc.kind} · há ${fmt.dur(Math.round(inc.duration_s))}`, i: `${fmt.int(inc.failed_ccr)} CCRs com falha · ${fmt.brl(inc.revenue_at_risk_brl)} em risco` });
+    } else if (last && last.resolved_at && p.t - last.resolved_at < 25) {
+      el.hidden = false;
+      el.className = 'live-banner ok';
+      patch(el, `done-${last.id}`, () => `${icon('check')}<strong>Incidente #${last.id} encerrado</strong>
+        <span>recuperado em ${secs(last.ttr_s)}${last.ttd_s !== null ? ` · detectado em ${secs(last.ttd_s)}` : ''}</span>
+        <span class="spacer"></span><button class="btn small" data-pm="${last.id}">${icon('file')}Postmortem</button>`);
+    } else {
+      el.hidden = true;
+      el._key = '';
+    }
+  },
+};
+$('#live-banner').addEventListener('click', (e) => { const b = e.target.closest('[data-pm]'); if (b) incidents.open(Number(b.dataset.pm)); });
 
 $('#traffic').addEventListener('input', (e) => { $('#traffic-val').textContent = e.target.value; });
 $('#traffic').addEventListener('change', async (e) => {
@@ -658,11 +815,89 @@ function cdrTable(rows) {
 // ------------------------------------------------------------------------------ SLO and alerts
 const WINDOW_LABEL = { '5s': '5 s ≈ 5 min', '60s': '60 s ≈ 1 h', '600s': '10 min ≈ 30 d' };
 const SLO_TITLE = { 'ccr-availability': 'Disponibilidade das CCR', 'ccr-latency': 'Latência das CCR < 50 ms' };
+const TL_KIND = { fault: ['falha', 'bad'], fix: ['correção', 'ok'], info: ['ação', 'info'], start: ['início', 'warn'], detect: ['detecção', 'bad'], resolve: ['recuperado', 'ok'] };
+const incidents = {
+  data: null,
+  render(view) {
+    this.data = view;
+    const st = view.stats;
+    $('#inc-stats').textContent = st.resolved ? `${plural(st.total, 'incidente', 'incidentes')} · MTTD médio ${secs(st.mttd_s)} · MTTR médio ${secs(st.mttr_s)}` : 'nenhum incidente encerrado ainda';
+    const all = [...(view.open ? [view.open] : []), ...view.history];
+    const rows = all.map((i) => `<tr class="clickable" tabindex="0" data-inc="${i.id}">
+      <td class="strong">#${i.id}</td><td>${i.status === 'open' ? '<span class="status bad">em andamento</span>' : '<span class="status ok">encerrado</span>'}</td>
+      <td>${fmt.clock(i.started_at)}</td><td>${esc(i.kind)}</td>
+      <td class="num">${fmt.num(i.peak_error_pct, 0)}% · ${fmt.num(i.peak_slow_pct, 0)}%</td>
+      <td class="num">${secs(i.ttd_s)}</td><td class="num">${i.status === 'open' ? `<span class="muted">${secs(i.duration_s)}…</span>` : secs(i.ttr_s)}</td>
+      <td class="num">${fmt.int(i.failed_ccr)}</td><td class="num">${fmt.int(i.affected_subscribers)}</td><td class="num">${fmt.brl(i.revenue_at_risk_brl)}</td>
+      <td>${esc(i.resolved_by || '—')}</td><td class="num">${icon('chevron', 'go')}</td></tr>`).join('');
+    $('#incidents').innerHTML = `<div class="table-wrap"><table><thead><tr><th>#</th><th>Situação</th><th>Início</th><th>Tipo</th><th class="num" title="pico de CCRs com falha · pico de CCRs lentas">Pico</th><th class="num" title="tempo até o primeiro page">Detecção</th><th class="num" title="tempo até o SLI voltar ao normal">Recuperação</th><th class="num">CCRs com falha</th><th class="num">Clientes</th><th class="num">Receita em risco</th><th>Resolvido por</th><th></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="12" class="table-empty">Nenhum incidente ainda. <a href="#chaos">Assuma o plantão</a> ou derrube um nó para provocar um.</td></tr>'}</tbody></table></div>`;
+    $$('#incidents tr[data-inc]').forEach((tr) => {
+      const go = () => this.open(Number(tr.dataset.inc));
+      tr.addEventListener('click', go);
+      tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+    });
+  },
+  async open(id) {
+    const find = (v) => v && [v.open, ...v.history].find((i) => i && i.id === id);
+    let inc = find(this.data);
+    if (!inc) inc = find(await api.get('/api/incidents').catch(() => null));
+    if (!inc) { toast('Incidente não encontrado', 'error'); return; }
+    const repo = (state.info && state.info.repo_url) || '';
+    const runbook = inc.kind === 'latência' ? 'ocs-high-latency.md' : 'ocs-slo-burn.md';
+    const steps = [
+      inc.resolved_by === 'automático' ? 'A plataforma se recuperou sozinha (failover do DRA). Confirmar se o impacto justificava paginar alguém.' : '',
+      inc.ttd_s === null ? 'Não paginou: o impacto ficou abaixo do burn rate de page. Avaliar se o alerta de ticket basta para este cenário.' : `Detecção em ${secs(inc.ttd_s)}: dentro do esperado para a janela curta de 5 s.`,
+      `Seguir o runbook <a href="${esc(repo)}/blob/main/docs/runbooks/${runbook}" target="_blank" rel="noopener"><code>${runbook}</code></a> e registrar o que faltou nele.`,
+      'Repetir o cenário no game day (deploy/chaos/) e comparar o tempo de recuperação.',
+    ].filter(Boolean);
+    const tl = inc.timeline.map((e) => {
+      const [l, c] = TL_KIND[e.kind] || [e.kind, ''];
+      return `<li><span class="when">${offs(e.offset_s)}</span><span class="pill ${c}">${l}</span><span>${e.actor ? `<span class="actor">${esc(e.actor)}</span>` : ''}${esc(e.text)}</span></li>`;
+    }).join('');
+    const social = this.socialText(inc);
+    const md = this.markdown(inc);
+    const body = openSheet(`Postmortem · incidente #${inc.id}`, `
+      <p>${esc(inc.summary)}</p>
+      <div class="stats" style="margin:14px 0">
+        <div class="stat ${inc.ttd_s === null ? 'warn' : 'good'}"><div class="k">Tempo até detectar</div><div class="v">${secs(inc.ttd_s)}</div><div class="h">${esc(inc.detected_by || 'não paginou')}</div></div>
+        <div class="stat ${inc.status === 'open' ? 'bad' : 'good'}"><div class="k">Tempo até recuperar</div><div class="v">${inc.status === 'open' ? 'em curso' : secs(inc.ttr_s)}</div><div class="h">${esc(inc.resolved_by || '—')}</div></div>
+        <div class="stat bad"><div class="k">Clientes afetados</div><div class="v">${fmt.int(inc.affected_subscribers)}</div><div class="h">${fmt.int(inc.failed_ccr)} com falha · ${fmt.int(inc.slow_ccr)} lentas, de ${fmt.int(inc.total_ccr)} CCRs</div></div>
+        <div class="stat warn"><div class="k">Receita em risco</div><div class="v">${fmt.brl(inc.revenue_at_risk_brl)}</div><div class="h">≈ ${fmt.brl(inc.at_scale_brl)} numa operadora de R$ 1 bi/ano</div></div>
+      </div>
+      <div class="section-title">Linha do tempo</div><ol class="timeline pm-timeline">${tl}</ol>
+      <div class="section-title">Próximos passos (sem culpados)</div><ul class="list">${steps.map((s) => `<li>${s}</li>`).join('')}</ul>
+      <div class="section-title">Compartilhar</div>${share.box(social)}
+      <div class="btn-row" style="margin-top:8px"><button class="btn ghost small" id="pm-md">${icon('file')}Copiar postmortem em Markdown</button></div>`, `Incidente ${inc.status === 'open' ? 'em andamento' : 'encerrado'} · ${inc.kind}`);
+    share.bind(body, social);
+    $('#pm-md', body).addEventListener('click', () => share.copy(md));
+  },
+  socialText(i) {
+    const pct = i.total_ccr ? (100 * i.failed_ccr) / i.total_ccr : 0;
+    return [
+      `Incidente #${i.id} num sistema de tarifação de telecom (OCS) rodando ao vivo:`,
+      pct ? `• ${fmt.num(pct, 1)}% das autorizações de crédito (CCRs) falharam` : `• latência acima do SLO em ${fmt.num(i.peak_slow_pct, 0)}% das CCRs`,
+      i.ttd_s !== null ? `• detectado em ${secs(i.ttd_s)} pelo alerta de burn rate ${i.detected_by}` : '• não chegou a paginar: impacto abaixo do limiar',
+      i.ttr_s !== null ? `• recuperado em ${secs(i.ttr_s)} (${i.resolution || i.resolved_by})` : '• ainda em andamento',
+      `• ${fmt.int(i.affected_subscribers)} clientes afetados; na escala de uma operadora de R$ 1 bi/ano, ≈ ${fmt.brl(i.at_scale_brl)}`,
+      '',
+      `O postmortem saiu sozinho, a partir dos SLIs medidos no DRA. Quebre você também: ${share.url()}`,
+      '',
+      '#SRE #Observabilidade #Telecom',
+    ].join('\n');
+  },
+  markdown(i) {
+    const tl = i.timeline.map((e) => `- ${offs(e.offset_s)} · ${(TL_KIND[e.kind] || [e.kind])[0]}${e.actor ? ` · ${e.actor}` : ''}: ${e.text}`).join('\n');
+    return `## Postmortem · incidente #${i.id} (${i.kind})\n\n${i.summary}\n\n| Métrica | Valor |\n|---|---|\n| Início | ${fmt.clock(i.started_at)} |\n| Tempo até detectar | ${secs(i.ttd_s)}${i.detected_by ? ` (${i.detected_by})` : ''} |\n| Tempo até recuperar | ${secs(i.ttr_s)} |\n| CCRs com falha | ${i.failed_ccr} de ${i.total_ccr} |\n| Clientes afetados | ${i.affected_subscribers} |\n| Receita em risco (demo) | ${fmt.brl(i.revenue_at_risk_brl)} |\n| Resolução | ${i.resolution || '—'} |\n\n### Linha do tempo\n\n${tl}\n\nGerado por OCS SRE Platform · ${share.url()}\n`;
+  },
+};
+
 const sre = {
   async refresh() {
-    const slo = await api.get('/api/slo');
+    const [slo, inc] = await Promise.all([api.get('/api/slo'), api.get('/api/incidents')]);
     state.slo = slo;
     state.sloAt = Date.now();
+    incidents.render(inc);
     $('#slo-note').textContent = slo.note;
     this.stats(slo);
     $('#slo-cards').innerHTML = slo.slos.map((s) => this.sloCard(s)).join('');
@@ -707,23 +942,114 @@ const sre = {
 };
 
 // ------------------------------------------------------------------------------ chaos and load
+const challengeUi = {
+  board: [], penalty: 20, limit: 300,
+  async refresh() {
+    const v = await api.get('/api/challenge');
+    this.board = v.leaderboard;
+    this.penalty = v.penalty_s;
+    this.limit = v.time_limit_s;
+    this.render(v.challenge);
+    this.renderBoard();
+  },
+  async start(btn) {
+    const r = await busy(btn, () => api.post('/api/challenge'));
+    if (!r) return;
+    toast('O pager tocou: uma falha oculta foi injetada. Ache o nó doente.');
+    if (state.view !== 'overview') location.hash = '#overview';
+    else loadView('overview');
+  },
+  render(ch) {
+    const el = $('#challenge-body');
+    const me = live.handle;
+    if (ch && ch.status === 'running') {
+      patch(el, `run-${ch.id}-${ch.mistakes}`, () => `<div class="clock-big warn" data-f="t"></div>
+        <div class="challenge-meta"><span>desafio #${ch.id}</span><span>${esc(ch.started_by)}${ch.started_by === me ? ' (você)' : ''} assumiu o pager</span>
+          ${ch.mistakes ? `<span class="pill bad">${plural(ch.mistakes, 'cura errada', 'curas erradas')} · +${ch.mistakes * ch.penalty_s} s</span>` : ''}<span data-f="left"></span></div>
+        <ol class="challenge-rules"><li>Em <a href="#overview">Visão geral</a>, compare <strong>Erros 10 s</strong> e <strong>Lentas 10 s</strong> de cada nó.</li>
+          <li>Confira o alerta e o runbook em <a href="#sre">SLO e alertas</a>.</li><li>Clique em <strong>Curar</strong> no nó doente, logo abaixo.</li></ol>`,
+      { t: mmss(ch.elapsed_s), left: `limite em ${mmss(Math.max(0, ch.time_limit_s - ch.elapsed_s))}` });
+    } else if (ch && ch.finished_at && Date.now() / 1000 - ch.finished_at < 180) {
+      const solved = ch.status === 'solved';
+      const mine = solved && ch.solved_by === me;
+      patch(el, `done-${ch.id}-${mine}`, () => `<div class="clock-big ${solved ? 'ok' : ''}">${solved ? `${fmt.num(ch.score_s, 1)} s` : 'expirou'}</div>
+        <div class="challenge-meta"><span>desafio #${ch.id}</span><span>${solved ? `resolvido por <strong>${esc(ch.solved_by)}</strong>${mine ? ' (você)' : ''}` : 'ninguém achou a falha a tempo'}</span></div>
+        <p class="challenge-intro">A falha era <strong>${esc(ch.fault)}</strong> no <strong class="mono">${esc(ch.node)}</strong>.${solved && ch.mistakes ? ` O tempo inclui ${plural(ch.mistakes, 'cura errada', 'curas erradas')} (+${ch.mistakes * ch.penalty_s} s).` : ''}</p>
+        <div class="btn-row"><button class="btn primary" data-play>${icon('bell')}Jogar de novo</button>${mine ? `<button class="btn" data-result>${icon('share')}Compartilhar resultado</button>` : ''}</div>`);
+      el._ch = ch;
+    } else {
+      patch(el, `idle-${this.penalty}`, () => `<p class="challenge-intro">Você recebe o pager. Uma falha é injetada num dos nós OCS, sem dizer qual nem de que tipo, e o cronômetro corre até alguém curar o nó certo.</p>
+        <ol class="challenge-rules"><li>Diagnostique pelos sinais, como num plantão de verdade: erros e latência por nó, alertas e runbooks.</li>
+          <li>Curar o nó errado custa +${this.penalty} s. Limite de ${Math.round(this.limit / 60)} min.</li><li>Quem estiver com a console aberta vê o desafio e pode ajudar.</li></ol>
+        <div class="btn-row"><button class="btn primary" data-play>${icon('bell')}Assumir o plantão</button></div>`);
+    }
+  },
+  renderBoard() {
+    const me = live.handle;
+    $('#leaderboard').innerHTML = this.board.length ? `<div class="table-wrap"><table class="leaderboard"><thead><tr><th>#</th><th>Operador</th><th class="num">Tempo</th><th>Falha</th></tr></thead><tbody>${this.board.map((e, i) => `
+      <tr class="${e.handle === me ? 'me' : ''}"><td><span class="medal m${i + 1}">${i + 1}</span></td>
+      <td><strong>${esc(e.handle)}</strong>${e.handle === me ? ' <span class="muted small">(você)</span>' : ''}<span class="cell-sub">${fmt.clock(e.t)}${e.mistakes ? ` · ${plural(e.mistakes, 'cura errada', 'curas erradas')}` : ''}</span></td>
+      <td class="num strong">${fmt.num(e.score_s, 1)} s</td><td class="small wrap">${esc(e.fault)}<span class="cell-sub mono">${esc(e.node)}</span></td></tr>`).join('')}</tbody></table></div>`
+      : `<p class="empty">${icon('trophy')}Ninguém no ranking ainda. Seja o primeiro.</p>`;
+  },
+  resultText(ch, rank) {
+    return [
+      `Assumi o plantão de um sistema de tarifação de telecom (OCS) rodando ao vivo e resolvi o incidente em ${fmt.num(ch.score_s, 1)} s${rank ? ` (${rank}º no ranking)` : ''}.`,
+      '',
+      `A falha oculta: ${ch.fault} no ${ch.node}. O diagnóstico é pelos sinais de produção: erros e latência por nó, alerta de burn rate e runbook.`,
+      '',
+      `Consegue ser mais rápido? ${share.url()}`,
+      '',
+      '#SRE #Observabilidade #Telecom',
+    ].join('\n');
+  },
+  async celebrate(ch) {
+    if (state.celebrated === ch.id) return;
+    state.celebrated = ch.id;
+    await this.refresh().catch(() => {});
+    const rank = this.board.findIndex((e) => e.challenge === ch.id) + 1;
+    const text = this.resultText(ch, rank);
+    const body = openSheet('Plantão resolvido', `<div class="result-hero"><div class="clock-big">${fmt.num(ch.score_s, 1)} s</div>
+      <p>${rank ? `${rank}º lugar no ranking` : 'fora do top 10 desta vez'} · ${esc(ch.fault)} no <span class="mono">${esc(ch.node)}</span>${ch.mistakes ? ` · ${plural(ch.mistakes, 'cura errada', 'curas erradas')}` : ''}</p></div>
+      <p class="small muted">O incidente fecha sozinho depois de 10 s de SLI normal; o postmortem aparece em <a href="#sre">SLO e alertas</a> com o tempo de detecção e de recuperação.</p>
+      <div class="section-title">Compartilhar</div>${share.box(text)}`, `Desafio #${ch.id}`);
+    share.bind(body, text);
+  },
+};
+$('#challenge-body').addEventListener('click', (e) => {
+  const play = e.target.closest('[data-play]');
+  if (play) challengeUi.start(play);
+  if (e.target.closest('[data-result]') && $('#challenge-body')._ch) { state.celebrated = 0; challengeUi.celebrate($('#challenge-body')._ch); }
+});
+
 const chaos = {
   async refresh() {
-    const ov = await api.get('/api/overview');
+    const [ov] = await Promise.all([api.get('/api/overview'), challengeUi.refresh()]);
     state.overview = ov;
     state.overviewAt = Date.now();
     if (!document.activeElement || !document.activeElement.closest('#chaos')) this.render(ov);
   },
   render(ov) {
     if (!ov) return;
-    $('#chaos').innerHTML = ov.nodes.map((n) => {
-      const degraded = n.fault_delay_ms || n.fault_error_pct;
-      const [cls, label] = !n.up ? ['bad', 'Fora do ar'] : degraded ? ['warn', 'Degradado'] : ['ok', 'Operacional'];
-      return `
+    const locked = ov.challenge && ov.challenge.status === 'running';
+    $('#chaos-note').hidden = !locked;
+    if (locked) $('#chaos-note').textContent = `Desafio do plantão em andamento: só Curar está liberado, e curar o nó errado custa +${challengeUi.penalty} s.`;
+    // The page refreshes every 2 s: rebuild the buttons only when a node changes state, so a
+    // click on Curar is never lost to a re-render under the pointer.
+    const health = ov.nodes.map((n) => [n, nodeHealth(n)]);
+    const key = JSON.stringify([locked, health.map(([n, [cls]]) => [n.name, n.up, n.fault_delay_ms, n.fault_error_pct, cls])]);
+    const fields = Object.fromEntries(health.map(([n]) => [`info-${n.name}`, `${plural(n.active_sessions, 'sessão ativa', 'sessões ativas')} · ${plural(n.peers, 'peer', 'peers')} · ${fmt.int(n.requests)} requisições`]));
+    const el = $('#chaos');
+    const rebuilt = el._key !== key;
+    patch(el, key, () => this.build(health), fields);
+    if (rebuilt && locked) $$('#chaos [data-act]').forEach((b) => { if (b.dataset.act !== 'heal') { b.disabled = true; b.title = 'Bloqueado durante o desafio do plantão'; } });
+  },
+  build(health) {
+    return health.map(([n, [cls, label]]) => `
       <div class="chaos-node" data-node="${n.name}">
         <div class="head"><div><strong>${n.name}</strong><div class="muted small mono">${esc(n.origin_host)}</div></div><span class="status ${cls}">${label}</span></div>
         <div class="body">
-          <div class="muted small">${plural(n.active_sessions, 'sessão ativa', 'sessões ativas')} · ${plural(n.peers, 'peer', 'peers')} · ${fmt.int(n.requests)} requisições</div>
+          <div class="muted small" data-f="info-${n.name}"></div>
           <div class="btn-row">
             <button class="btn danger small" data-act="crash" ${n.up ? '' : 'disabled'} title="Encerra sem DPR, como um kill -9 ou queda do pod">Derrubar</button>
             <button class="btn small" data-act="drain" ${n.up ? '' : 'disabled'} title="SIGTERM: drena as requisições em voo e envia DPR">Drenar</button>
@@ -734,15 +1060,26 @@ const chaos = {
           <div class="opts"><span>Latência</span><div class="chip-group">${[0, 80, 300].map((v) => `<button class="chip" data-act="latency" data-v="${v}" aria-pressed="${n.fault_delay_ms === v}">${v ? `+${v} ms` : 'normal'}</button>`).join('')}</div>
             <span>Erros 5012</span><div class="chip-group">${[0, 5, 50].map((v) => `<button class="chip" data-act="errors" data-v="${v}" aria-pressed="${n.fault_error_pct === v}">${v ? `${v}%` : 'nenhum'}</button>`).join('')}</div></div>
         </div>
-      </div>`;
-    }).join('');
-    $$('#chaos [data-act]').forEach((b) => b.addEventListener('click', async () => {
-      const target = b.closest('[data-node]').dataset.node;
-      const r = await busy(b, () => api.post('/api/chaos', { target, action: b.dataset.act, value: b.dataset.v === undefined ? null : Number(b.dataset.v) }));
-      if (r) { state.overview = r; state.overviewAt = Date.now(); this.render(r); shell.render(); toast(r.events[0] ? r.events[0].text : 'ok'); }
-    }));
+      </div>`).join('');
+  },
+  async act(b) {
+    const target = b.closest('[data-node]').dataset.node;
+    const r = await busy(b, () => api.post('/api/chaos', { target, action: b.dataset.act, value: b.dataset.v === undefined ? null : Number(b.dataset.v) }));
+    if (!r) return;
+    state.overview = r;
+    state.overviewAt = Date.now();
+    this.render(r);
+    shell.render();
+    toast(r.events[0] ? r.events[0].text : 'ok');
+    const ch = r.challenge;
+    if (ch && ch.status === 'solved' && ch.solved_by === live.handle) challengeUi.celebrate(ch);
+    challengeUi.refresh().catch(() => {});
   },
 };
+$('#chaos').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-act]');
+  if (b && !b.disabled) chaos.act(b);
+});
 
 const load = {
   poll: null,
@@ -958,6 +1295,104 @@ const tools = {
   },
 };
 
+// ------------------------------------------------------------------------------ live stream (Server-Sent Events)
+// One frame per second, computed once on the server for everyone: KPIs, business impact, the
+// open incident, the challenge, alerts, how many people are watching and the event feed.
+const live = {
+  es: null, connected: false, handle: '', lastId: null, timer: null,
+  start() {
+    // ?poll forces polling: for proxies that buffer streams, and for headless screenshots,
+    // which never settle while a stream is open.
+    if (!('EventSource' in window) || new URLSearchParams(location.search).has('poll')) { this.poll(); return; }
+    const es = new EventSource(`/api/stream?cid=${encodeURIComponent(CID)}`);
+    this.es = es;
+    es.addEventListener('hello', (e) => { try { this.setHandle(JSON.parse(e.data).handle); } catch { /* ignore */ } });
+    es.onmessage = (e) => {
+      let p;
+      try { p = JSON.parse(e.data); } catch { return; }
+      this.connected = true;
+      this.apply(p);
+    };
+    es.onerror = () => {
+      this.connected = false;
+      if (es.readyState === EventSource.CLOSED) { this.es = null; this.poll(); } // refused (server full): poll instead
+    };
+  },
+  poll() {
+    if (this.timer) return;
+    api.get(`/api/whoami?cid=${encodeURIComponent(CID)}`).then((r) => this.setHandle(r.handle)).catch(() => {});
+    const step = async () => { if (!document.hidden) { try { this.apply(await api.get('/api/pulse')); } catch { /* offline */ } } };
+    step();
+    this.timer = setInterval(step, 2000);
+  },
+  setHandle(h) {
+    if (!h || h === this.handle) return;
+    this.handle = h;
+    const el = $('#sb-me');
+    el.hidden = false;
+    el.innerHTML = `Você opera como <strong>${esc(h)}</strong>`;
+  },
+  apply(p) {
+    if (!p || !p.health) return;
+    state.pulse = p;
+    setLive(true);
+    $('#viewers').hidden = false;
+    $('#viewers-n').textContent = fmt.int(p.viewers || 1);
+    $('#viewers').title = `${plural(p.viewers || 1, 'pessoa', 'pessoas')} com a console aberta agora`;
+    shell.render();
+    banner.render(p);
+    if (state.view === 'overview') impact.render(p);
+    if (state.view === 'chaos') challengeUi.render(p.challenge);
+    this.feed(p.events || []);
+  },
+  feed(events) {
+    const maxId = events.reduce((m, e) => Math.max(m, e.id || 0), 0);
+    if (this.lastId === null || maxId < this.lastId) { this.lastId = maxId; return; } // first frame, or the server restarted
+    const fresh = events.filter((e) => e.id > this.lastId).reverse();
+    this.lastId = maxId;
+    for (const e of fresh) {
+      if (e.kind === 'incident' || e.kind === 'recovery') notify(e.text, e.kind);
+      else if (e.actor && e.actor !== this.handle && ['chaos', 'challenge', 'load', 'info'].includes(e.kind)) notify(e.text, e.kind, e.text.startsWith(e.actor) ? '' : e.actor);
+    }
+  },
+};
+
+// ------------------------------------------------------------------------------ purpose
+function story() {
+  const repo = (state.info && state.info.repo_url) || '#';
+  const body = openSheet('Por que isto existe', `<div class="story">
+    <h3>O problema</h3>
+    <p>No pré-pago, a rede pergunta ao OCS antes de deixar o cliente usar: posso liberar mais 10 MB para este número? A pergunta é uma mensagem Diameter (CCR) no 4G ou uma chamada HTTP (Nchf) no 5G, e a resposta precisa chegar em milissegundos, milhares de vezes por segundo.</p>
+    <p>Se o OCS demora ou cai, o gateway aplica o <em>Credit-Control-Failure-Handling</em>: ou derruba a sessão (cliente sem serviço, reclamação, cancelamento) ou deixa passar sem cobrar (receita perdida). Nenhuma das duas é boa. O caminho é evitar a falha e, quando ela acontece, perceber e recuperar em segundos.</p>
+    <h3>A solução</h3>
+    <ul>
+      <li><strong>Redundância com failover</strong>: um DRA na frente de dois nós OCS, com afinidade por assinante.</li>
+      <li><strong>SLOs medidos na borda</strong>: sucesso e latência das CCRs vistos do DRA, onde o cliente sente.</li>
+      <li><strong>Alertas por burn rate em várias janelas</strong>: paginam rápido numa falha séria e não acordam ninguém por ruído.</li>
+      <li><strong>Runbooks, postmortem e garantia de receita</strong>: cada alerta aponta para o procedimento, e os CDRs são conciliados com o saldo.</li>
+    </ul>
+    <h3>A prova, ao vivo</h3>
+    <p>Tudo nesta console é real: dois nós OCS, o DRA e o tráfego de assinantes sintéticos rodam neste contêiner. Quebre um nó e acompanhe: o SLI cai, o alerta dispara, o impacto aparece em reais, o failover ou você recupera o serviço, e o incidente vira um postmortem com tempo de detecção e de recuperação.</p>
+    <p class="muted small">Os valores em reais da demo são pequenos porque o tráfego é pequeno. A linha "na escala de uma operadora" aplica a mesma proporção de falhas a R$ 1 bilhão por ano de receita pré-paga, só como referência.</p>
+    <div class="btn-row" style="margin-top:16px"><button class="btn primary" data-play>${icon('bell')}Assumir o plantão</button><a class="btn" href="${esc(repo)}" target="_blank" rel="noopener">${icon('github')}Ver o código</a></div>
+  </div>`, 'Problema · solução · prova');
+  $('[data-play]', body).addEventListener('click', (e) => { sheet.close(); challengeUi.start(e.currentTarget); });
+}
+
+function initMission() {
+  let hidden = false;
+  try { hidden = localStorage.getItem('ocs-mission') === 'hidden'; } catch { /* storage unavailable */ }
+  $('#mission').hidden = hidden;
+  $('#mission-close').addEventListener('click', () => {
+    $('#mission').hidden = true;
+    try { localStorage.setItem('ocs-mission', 'hidden'); } catch { /* ignore */ }
+    toast('Apresentação oculta. Ela fica em "Por que isto existe", no menu.');
+  });
+  $('#mission-play').addEventListener('click', (e) => challengeUi.start(e.currentTarget));
+  $('#mission-how').addEventListener('click', story);
+  $('#sb-story').addEventListener('click', () => { sidebar.close(); story(); });
+}
+
 // ------------------------------------------------------------------------------ navigation and loop
 const VIEWS = {
   overview,
@@ -1058,8 +1493,10 @@ function initTheme() {
 
 async function boot() {
   initTheme();
+  initMission();
   tools.render();
   load.bind();
+  live.start();
   try {
     state.info = await api.get('/api/info');
     $('#repo-link').href = state.info.repo_url;

@@ -231,6 +231,7 @@ JSON por linha em stdout. Campos fixos: `ts` (RFC 3339 UTC, ms), `level`, `logge
 `node`. Campos de contexto quando aplicáveis: `event`, `session_id`, `subscriber`
 (mascarado, LGPD: `5511*******0042`), `request_type`, `request_number`, `result_code`,
 `duration_ms`, `peer`, `reason`, `rating_group`, `from`/`to` (failover do DRA), `count`,
+`actor` (apelido anônimo do visitante da console que fez a ação),
 `exc` (traceback).
 
 Valores de `event` que o código emite (nome estável para consulta e alerta; `msg` pode mudar):
@@ -246,7 +247,9 @@ Valores de `event` que o código emite (nome estável para consulta e alerta; `m
 | `node.started` / `dra.started` | INFO | Processo pronto para tráfego |
 | `node.crashed` | WARNING | Parada sem drenagem: conexões abortadas, sessões em memória perdidas (`sessions_lost`); no console, o caos "derrubar nó" |
 | `shutdown.drain` | INFO | SIGTERM: início da drenagem |
-| `demo.started`, `demo.info`, `demo.load`, `demo.chaos` | INFO | Só no `ocs-demo`: o mesmo texto do quadro "Eventos" do console |
+| `demo.started`, `demo.info`, `demo.load`, `demo.chaos` | INFO | Só no `ocs-demo`: o mesmo texto do quadro "Eventos" do console; ações de visitantes levam `actor` |
+| `demo.challenge` | INFO | Só no `ocs-demo`: desafio do plantão iniciado, cura errada (+20 s), resolvido ou expirado |
+| `demo.incident` / `demo.recovery` | INFO | Só no `ocs-demo`: incidente aberto pelo SLI do DRA (3 de 6 s fora do normal), detectado pelo primeiro alerta de página, encerrado após 10 s de SLI normal |
 
 Não existe evento por CDR gravado (seria uma linha por sessão). A prova de gravação é
 `ocs_cdr_records_total` e o arquivo `var/cdr/cdr-<nó>-AAAAMMDDHH.jsonl` crescendo. O

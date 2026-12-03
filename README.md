@@ -15,8 +15,38 @@ Terraform, troubleshooting de rede e de Oracle, garantia de receita e gestão de
 Tudo roda de verdade. A console web abaixo não é um mock: cada clique gera mensagens Diameter
 reais entre processos reais, e o caos derruba nós de verdade.
 
+## Por que este projeto existe
+
+**O problema.** No pré-pago, a rede pergunta ao OCS antes de deixar o cliente usar cada MB, minuto
+ou SMS: uma mensagem Diameter (CCR) no 4G ou uma chamada HTTP (Nchf) no 5G, com resposta em
+milissegundos, milhares de vezes por segundo. Se o OCS demora ou cai, o gateway aplica o
+Credit-Control-Failure-Handling: ou derruba a sessão (cliente sem serviço, reclamação,
+cancelamento) ou deixa passar sem cobrar (receita perdida). Nenhuma das duas é boa. O caminho é
+evitar a falha e, quando ela acontece, perceber e recuperar em segundos.
+
+**A solução.** Um DRA com failover na frente de dois nós OCS; SLOs medidos na borda, onde o cliente
+sente; alertas por burn rate que paginam rápido numa falha séria e não acordam ninguém por ruído;
+runbook ligado a cada alerta; CDRs conciliados com o saldo para garantir a receita.
+
+**A prova, ao vivo.** A console mostra tudo isso acontecendo, em tempo real e para quem estiver com
+ela aberta:
+
+- **Impacto no negócio**: receita tarifada por minuto, receita em risco, clientes afetados e a mesma
+  proporção projetada sobre uma operadora de R$ 1 bi/ano de receita pré-paga.
+- **Incidentes com MTTD e MTTR**: o incidente abre quando o SLI medido no DRA sai do normal por
+  alguns segundos, é "detectado" quando o alerta de página dispara e fecha depois de 10 s de SLI
+  normal. O postmortem sem culpados sai pronto, com linha do tempo, quem agiu e o que fazer em
+  seguida, para copiar em Markdown.
+- **Desafio do plantão**: você assume o pager, uma falha é injetada num nó sem dizer qual, e o
+  cronômetro corre até alguém curar o nó certo pelos sinais (erros e latência por nó, alertas,
+  runbook). Curar o nó errado custa +20 s. Os 10 melhores tempos ficam no ranking, e o resultado
+  pode ser compartilhado.
+- **Tempo real**: um quadro por segundo via Server-Sent Events. Cada visitante recebe um apelido
+  anônimo (por exemplo, "Quati Brilhante"), vê quantas pessoas estão com a console aberta e é
+  avisado quando outra pessoa quebra ou conserta algo.
+
 <p align="center">
-  <img src="docs/img/painel.png" alt="Visão geral da console: KPIs com sparklines, tráfego Diameter, topologia com DRA e dois nós OCS, saúde dos nós" width="64%">
+  <img src="docs/img/painel.png" alt="Visão geral da console durante um incidente: banner do incidente detectado pelo alerta de burn rate, impacto no negócio em R$ e KPIs ao vivo" width="64%">
   <img src="docs/img/mobile-simulador.jpg" alt="Simulador no celular: diagrama de sequência CCR/CCA" width="26%">
 </p>
 
@@ -47,11 +77,11 @@ DRA, detalhes em painel lateral, tema claro e escuro e navegação inferior no c
 
 | Página | O que acontece por baixo |
 |---|---|
-| **Visão geral** | Tráfego Poisson de dados, voz e SMS passa pelo DRA; KPIs com sparklines (vazão, SLI de sucesso, p99, receita), gráfico de tráfego com tooltip, topologia, saúde de cada nó (sessões, peers, falhas injetadas, participação no tráfego), receita por zona e Result-Codes |
-| **SLO e alertas** | Error budget e burn rate multi-janela por SLO; tabela de alertas com severidade (page/ticket) e link para o runbook |
+| **Visão geral** | Tráfego Poisson de dados, voz e SMS passa pelo DRA; impacto no negócio em R$; KPIs com sparklines (vazão, SLI de sucesso, p99, receita), gráfico de tráfego com tooltip, topologia, saúde de cada nó (erros e lentas nos últimos 10 s, sessões, peers, falhas injetadas, participação no tráfego), receita por zona e Result-Codes |
+| **SLO e alertas** | Error budget e burn rate multi-janela por SLO; tabela de alertas com severidade (page/ticket) e link para o runbook; histórico de incidentes com MTTD, MTTR e postmortem |
 | **Assinantes** | Tabela com saldo, franquias e reservas; o painel do assinante mostra buckets, reservas abertas, ledger e CDRs, com recarga e suspensão que valem no próximo CCR (4010, 4012) |
 | **Simulador de rede** | Você é o PGW: abre uma sessão Gy (CCR-I/U/T), manda SMS ou consulta preço (CCR-E), ou faz o mesmo fluxo pelo Nchf 5G. Diagrama de sequência com cada AVP decodificado, Validity-Time, Final-Unit-Indication, Tariff-Time-Change |
-| **Caos e carga** | Derrube, drene ou corte a conexão de um nó, injete latência ou erros 5012 e veja os alertas de página dispararem; teste de carga com captura pcap baixável para o Wireshark |
+| **Caos e carga** | Desafio do plantão com ranking; derrube, drene ou corte a conexão de um nó, injete latência ou erros 5012 e veja os alertas de página dispararem; teste de carga com captura pcap baixável para o Wireshark |
 | **Ferramentas** | `ocs-netprobe` (DNS → TCP → CER → DWR com TCP_INFO do kernel), garantia de receita, métricas Prometheus, logs JSON, catálogo tarifário, calculadora de error budget, apuração de SLA de fornecedor, Oracle doctor |
 
 <p align="center">
@@ -178,6 +208,9 @@ Simplificações conscientes de laboratório, para não vender o que o projeto n
 - O Oracle doctor da console usa um **snapshot sintético** rotulado como tal; com um banco real ele
   roda contra as views `V$` e, quando licenciado, ASH.
 - Na demo os dois nós dividem um processo e uma CPU: a latência ali não é medida de desempenho.
+- Os valores em R$ da demo são pequenos porque o tráfego é de poucas sessões por segundo; a linha
+  "na escala de uma operadora" é uma **projeção** da mesma proporção, não um dado real.
+- Incidentes, ranking e apelidos ficam **em memória** e somem quando o contêiner reinicia.
 - Contrato, fornecedor e incidentes do exemplo de SLA são **fictícios**.
 
 ## Licença

@@ -17,17 +17,19 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import signal
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from ocs import __version__
-from ocs.demo.platform import DemoPlatform, DemoSettings
-from ocs.observability.http import Handler, HttpServer, Request, Response
+from ocs.demo.live import RateLimiter, clean_cid, operator_handle
+from ocs.demo.platform import ChallengeBusy, DemoPlatform, DemoSettings
+from ocs.observability.http import Handler, HttpServer, Request, Response, StreamResponse
 from ocs.observability.logging import JsonFormatter, setup_logging
 from ocs.sre import vendor_sla
 from ocs.tools import netprobe, oracle_doctor
@@ -37,6 +39,8 @@ log = logging.getLogger("ocs.demo")
 STATIC = Path(__file__).parent / "static"
 mimetypes.add_type("application/manifest+json", ".webmanifest")  # unknown to older Pythons
 SAMPLES = Path(__file__).parent / "samples"
+MAX_STREAMS = 300  # open live connections; beyond this the console falls back to polling
+STREAM_MAX_S = 600  # a stream is closed after 10 min; EventSource reconnects on its own
 
 
 class RingHandler(logging.Handler):
@@ -65,6 +69,32 @@ def _int(value: Any, default: int) -> int:
         return default
 
 
+def _actor(req: Request) -> str:
+    """Anonymous nickname of the browser that sent the request (X-Operator-Id)."""
+    return operator_handle(clean_cid(req.headers.get("x-operator-id")))
+
+
+_HOST = re.compile(r"^[A-Za-z0-9.\-]{1,253}(:\d{1,5})?$")
+
+
+def _origin(req: Request) -> str:
+    """scheme://host as the visitor sees it (behind the platform's proxy), for absolute URLs.
+    The Host header comes from the client, so anything that is not a plain host name is dropped."""
+    host = (req.headers.get("x-forwarded-host") or req.headers.get("host", "")).split(",")[0].strip()
+    if not _HOST.match(host):
+        return ""
+    proto = req.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+    if proto not in ("http", "https"):
+        proto = "http" if host.startswith(("localhost", "127.0.0.1")) else "https"
+    return f"{proto}://{host}"
+
+
+def _client(req: Request) -> str:
+    """Who to rate-limit: the first X-Forwarded-For hop behind a proxy, else the TCP peer."""
+    forwarded = req.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return forwarded or req.peer
+
+
 def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> HttpServer:
     s = HttpServer()
 
@@ -78,6 +108,21 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
     def bad(msg: str, status: int = 400) -> Response:
         return Response.json({"error": msg}, status)
 
+    # The demo is public and shared: limits per client (and a global ceiling) per minute.
+    limits = {
+        "chaos": RateLimiter(per_key=20, global_limit=240),
+        "challenge": RateLimiter(per_key=4, global_limit=30),
+        "load": RateLimiter(per_key=3, global_limit=10),
+        "write": RateLimiter(per_key=120, global_limit=1500),
+    }
+
+    def limited(req: Request, bucket: str) -> Response | None:
+        if limits[bucket].allow(_client(req)):
+            return None
+        return Response.json(
+            {"error": "muitas ações em pouco tempo; aguarde alguns segundos"}, 429, {"Retry-After": "10"}
+        )
+
     # ----------------------------------------------------------------------- static + probes
     def asset_version() -> str:
         digest = hashlib.sha256()
@@ -86,13 +131,15 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
         return digest.hexdigest()[:10]
 
     @route("GET", "/")
-    async def index(_: Request) -> Response:
+    async def index(req: Request) -> Response:
         # Assets are referenced as /static/app.js?v=<content hash>: the page is never cached, the
         # assets are cached for good, and a new image never runs against a stale script.
         version = asset_version()
         html = (STATIC / "index.html").read_text(encoding="utf-8")
         for name in ("app.js", "app.css"):
             html = html.replace(f'/static/{name}"', f'/static/{name}?v={version}"')
+        # Link previews (LinkedIn, Slack, WhatsApp) need absolute URLs in the Open Graph tags.
+        html = html.replace("__ORIGIN__", _origin(req))
         return Response(200, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-cache"})
 
     @route("GET", r"/static/(?P<name>[\w.\-]+)")
@@ -121,7 +168,61 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
     # ----------------------------------------------------------------------- dashboard
     @route("GET", "/api/overview")
     async def overview(_: Request) -> Response:
-        return Response.json(p.overview())
+        return Response.json(p.memo("overview", 1.0, p.overview))
+
+    # ----------------------------------------------------------------------- live
+    async def frames(cid: str | None) -> AsyncIterator[bytes]:
+        key = p.viewers.join(cid)
+        try:
+            hello = json.dumps({"handle": operator_handle(cid), "version": __version__})
+            yield f"retry: 3000\nevent: hello\ndata: {hello}\n\n".encode()
+            if p.pulse_frame:
+                yield p.pulse_frame
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + STREAM_MAX_S
+            while loop.time() < deadline:
+                yield p.pulse_frame if await p.wait_pulse(15.0) else b": keep-alive\n\n"
+        finally:
+            p.viewers.leave(key)
+
+    @route("GET", "/api/stream")
+    async def stream(req: Request) -> Response:
+        """Server-Sent Events: one frame per second with KPIs, business impact, incident,
+        challenge, alerts, viewers and the event feed. Computed once, sent to everyone."""
+        if p.viewers.connections >= MAX_STREAMS:
+            return Response(503, b"too many live connections\n", headers={"Retry-After": "30"})
+        return StreamResponse(
+            200,
+            b"",
+            "text/event-stream; charset=utf-8",
+            {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+            stream=frames(clean_cid(_q(req, "cid"))),
+        )
+
+    @route("GET", "/api/pulse")
+    async def pulse(_: Request) -> Response:
+        return Response.json(p.pulse)
+
+    @route("GET", "/api/whoami")
+    async def whoami(req: Request) -> Response:
+        return Response.json({"handle": operator_handle(clean_cid(_q(req, "cid")))})
+
+    @route("GET", "/api/incidents")
+    async def incidents(_: Request) -> Response:
+        return Response.json(p.incidents_view())
+
+    @route("GET", "/api/challenge")
+    async def challenge(_: Request) -> Response:
+        return Response.json(p.challenge_view())
+
+    @route("POST", "/api/challenge")
+    async def challenge_start(req: Request) -> Response:
+        if (deny := limited(req, "challenge")) is not None:
+            return deny
+        try:
+            return Response.json(p.start_challenge(_actor(req)))
+        except ChallengeBusy as exc:
+            return bad(str(exc), 409)
 
     @route("GET", "/api/series")
     async def series(req: Request) -> Response:
@@ -160,6 +261,8 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
 
     @route("POST", r"/api/subscribers/(?P<id>\d{5,20})/topup")
     async def topup(req: Request) -> Response:
+        if (deny := limited(req, "write")) is not None:
+            return deny
         try:
             return Response.json(p.topup(req.params["id"], float(req.json().get("amount", 0))))
         except (ValueError, KeyError) as exc:
@@ -167,6 +270,8 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
 
     @route("POST", r"/api/subscribers/(?P<id>\d{5,20})/status")
     async def status(req: Request) -> Response:
+        if (deny := limited(req, "write")) is not None:
+            return deny
         try:
             return Response.json(p.set_status(req.params["id"], str(req.json().get("status", ""))))
         except (ValueError, KeyError) as exc:
@@ -183,6 +288,8 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
     # ----------------------------------------------------------------------- simulator
     @route("POST", "/api/sim/session")
     async def sim_open(req: Request) -> Response:
+        if (deny := limited(req, "write")) is not None:
+            return deny
         b = req.json()
         try:
             return Response.json(
@@ -198,6 +305,8 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
 
     @route("POST", "/api/sim/update")
     async def sim_update(req: Request) -> Response:
+        if (deny := limited(req, "write")) is not None:
+            return deny
         b = req.json()
         used = b.get("used")
         try:
@@ -217,6 +326,8 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
 
     @route("POST", "/api/sim/event")
     async def sim_event(req: Request) -> Response:
+        if (deny := limited(req, "write")) is not None:
+            return deny
         b = req.json()
         try:
             return Response.json(
@@ -229,6 +340,8 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
 
     @route("POST", "/api/sim/nchf")
     async def sim_nchf(req: Request) -> Response:
+        if (deny := limited(req, "write")) is not None:
+            return deny
         b = req.json()
         op = str(b.get("operation", "create"))
         if op not in ("create", "update", "release") or (op != "create" and not b.get("ref")):
@@ -251,6 +364,8 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
     # ----------------------------------------------------------------------- load + chaos + SLO
     @route("POST", "/api/load")
     async def load_start(req: Request) -> Response:
+        if (deny := limited(req, "load")) is not None:
+            return deny
         b = req.json()
         try:
             return Response.json(
@@ -259,6 +374,7 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
                     _int(b.get("concurrency"), 20),
                     float(b.get("roaming", 0.1)),
                     float(b.get("sms", 0.2)),
+                    _actor(req),
                 )
             )
         except RuntimeError as exc:
@@ -281,6 +397,8 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
 
     @route("POST", "/api/chaos")
     async def chaos(req: Request) -> Response:
+        if (deny := limited(req, "chaos")) is not None:
+            return deny
         b = req.json()
         try:
             value = b.get("value")
@@ -289,20 +407,28 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
                     str(b.get("target", "")),
                     str(b.get("action", "")),
                     None if value is None else float(value),
+                    _actor(req),
                 )
             )
         except KeyError:
             return bad("nó desconhecido", 404)
+        except ChallengeBusy as exc:
+            return bad(str(exc), 409)
         except ValueError as exc:
             return bad(str(exc))
 
     @route("POST", "/api/traffic")
     async def traffic(req: Request) -> Response:
-        return Response.json({"traffic_sps": p.set_traffic(float(req.json().get("sps", 3)))})
+        if (deny := limited(req, "chaos")) is not None:
+            return deny
+        try:
+            return Response.json({"traffic_sps": p.set_traffic(float(req.json().get("sps", 3)), _actor(req))})
+        except ChallengeBusy as exc:
+            return bad(str(exc), 409)
 
     @route("GET", "/api/slo")
     async def slo(_: Request) -> Response:
-        return Response.json(p.slo())
+        return Response.json(p.memo("slo", 1.0, p.slo))
 
     @route("POST", "/api/slo/calc")
     async def slo_calc(req: Request) -> Response:
