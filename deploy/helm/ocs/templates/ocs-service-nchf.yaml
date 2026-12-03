@@ -1,0 +1,26 @@
+{{- if .Values.ocs.nchfService.enabled }}
+# Nchf_ConvergedCharging entry point for 5G SMF clients. HTTP/JSON over a ClusterIP is fine
+# for the create operation; update/release must reach the pod that owns the ChargingData
+# resource (see ocs.nchfService in values.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ocs.nchfName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "ocs") | nindent 4 }}
+  {{- with .Values.ocs.nchfService.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "ocs") | nindent 4 }}
+  ports:
+    - name: nchf
+      port: {{ .Values.ocs.nchfService.port }}
+      targetPort: nchf
+      protocol: TCP
+      appProtocol: http
+{{- end }}

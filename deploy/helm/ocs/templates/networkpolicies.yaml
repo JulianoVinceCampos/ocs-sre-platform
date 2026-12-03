@@ -1,0 +1,133 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- $ocs := .Values.ocs }}
+{{- $dra := .Values.dra }}
+# OCS: Diameter only from the DRA, Nchf only from SMF namespaces, admin only from
+# monitoring. Egress: DNS, the database (oracle mode) and explicit extras.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ocs.ocsName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "ocs") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "ocs") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Gy/Ro: the DRA is the only Diameter peer of the OCS.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "dra") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $ocs.ports.diameter }}
+    # Nchf_ConvergedCharging from 5G SMF namespaces (via the ClusterIP or the pod address).
+    - from:
+        {{- include "ocs.namespacedPeer" $np.nchfClients | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $ocs.ports.nchf }}
+    # Metrics and probes endpoint for Prometheus.
+    - from:
+        {{- include "ocs.namespacedPeer" $np.monitoring | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $ocs.ports.admin }}
+    {{- with $ocs.networkPolicy.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  egress:
+    - to:
+        {{- include "ocs.namespacedPeer" $np.dns | nindent 8 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- if eq $ocs.store "oracle" }}
+    # Oracle listener. The OCS never initiates Diameter: DRA connections are inbound and
+    # their return traffic is allowed by connection tracking.
+    - to:
+        {{- range $ocs.oracle.egressCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $ocs.oracle.port }}
+    {{- end }}
+    {{- with $ocs.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+# DRA: Diameter from the core-network client CIDRs (source IP preserved by the NLB), the
+# helm test pod and explicit extra peers; admin port from monitoring and NLB health checks.
+# Egress: DNS (headless Service discovery) and the OCS Diameter port only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ocs.draName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "dra") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "dra") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        {{- range $dra.clientCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+        - podSelector:
+            matchLabels:
+              {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "test") | nindent 14 }}
+        {{- with $dra.networkPolicy.extraClientPeers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $dra.ports.diameter }}
+    - from:
+        {{- include "ocs.namespacedPeer" $np.monitoring | nindent 8 }}
+        {{- if eq $dra.service.type "LoadBalancer" }}
+        {{- range $dra.service.healthCheckCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $dra.ports.admin }}
+    {{- with $dra.networkPolicy.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  egress:
+    - to:
+        {{- include "ocs.namespacedPeer" $np.dns | nindent 8 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "ocs") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $ocs.ports.diameter }}
+    {{- with $dra.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

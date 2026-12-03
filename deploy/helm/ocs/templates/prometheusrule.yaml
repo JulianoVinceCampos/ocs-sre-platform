@@ -1,0 +1,26 @@
+{{- if .Values.metrics.prometheusRule.enabled }}
+{{- /*
+files/prometheus-rules.yaml is the single source of the SLO recording rules and alerts: the
+compose stack loads it as-is into Prometheus and this template wraps it in a PrometheusRule.
+.Files.Get does not evaluate templates, so alert annotations written in Prometheus template
+syntax ($labels, $value) reach Prometheus untouched. Parsing through fromYaml also validates
+the file at render time.
+*/}}
+{{- $rules := .Files.Get "files/prometheus-rules.yaml" | fromYaml }}
+{{- if not (hasKey $rules "groups") }}
+{{- fail "metrics.prometheusRule.enabled=true but files/prometheus-rules.yaml is missing, invalid YAML, or has no top-level 'groups' key" }}
+{{- end }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "ocs.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    {{- toYaml (get $rules "groups") | nindent 4 }}
+{{- end }}

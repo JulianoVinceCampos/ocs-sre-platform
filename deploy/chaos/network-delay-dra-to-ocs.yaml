@@ -1,0 +1,43 @@
+# Experiment 2: 100 ms of extra latency (20 ms jitter) on every packet from the DRA pods to
+# the OCS pods, for 5 minutes.
+#
+# Hypothesis: no request fails (100-120 ms is far below DRA_REQUEST_TIMEOUT=2 s and the
+# watchdog Tw=6 s), dra_request_duration_seconds p99 rises by ~100 ms, and the alerting
+# notices it. The OCS-side histogram (ocs_diameter_request_duration_seconds) measures only
+# processing time inside the OCS and is expected NOT to move: if the latency SLO is computed
+# only from it, this experiment proves the SLO is blind to network degradation between the
+# DRA and the OCS.
+#
+# Only the DRA -> OCS direction is delayed (requests and DWRs); answers travel at normal
+# speed, so the round trip grows by one delay, not two.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: dra-to-ocs-delay
+  namespace: ocs
+  labels:
+    app.kubernetes.io/part-of: ocs-sre-platform
+    chaos.ocs-sre-platform/experiment: network-delay
+spec:
+  action: delay
+  mode: all
+  selector:
+    namespaces:
+      - ocs
+    labelSelectors:
+      app.kubernetes.io/instance: ocs
+      app.kubernetes.io/component: dra
+  direction: to
+  target:
+    mode: all
+    selector:
+      namespaces:
+        - ocs
+      labelSelectors:
+        app.kubernetes.io/instance: ocs
+        app.kubernetes.io/component: ocs
+  delay:
+    latency: "100ms"
+    jitter: "20ms"
+    correlation: "25"
+  duration: "5m"

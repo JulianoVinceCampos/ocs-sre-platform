@@ -1,0 +1,24 @@
+apiVersion: v2
+name: ocs
+description: >-
+  Online Charging System (3GPP Gy/Ro Diameter and 5G Nchf_ConvergedCharging) fronted by a
+  session-affine Diameter Routing Agent. Lab/reference implementation.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.27.0-0"
+home: https://github.com/OWNER/ocs-sre-platform
+sources:
+  - https://github.com/OWNER/ocs-sre-platform
+keywords:
+  - ocs
+  - charging
+  - diameter
+  - gy
+  - ro
+  - nchf
+  - 3gpp
+  - sre
+maintainers:
+  - name: OWNER
+    url: https://github.com/OWNER

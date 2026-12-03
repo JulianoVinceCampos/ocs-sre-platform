@@ -1,0 +1,27 @@
+# Replace @OWNER with the GitHub user or team that owns each area.
+# Later rules take precedence over earlier ones.
+
+*                                         @OWNER
+
+# Charging core: rating, quota, Diameter/Nchf protocol handling
+/src/ocs/                                 @OWNER
+/config/                                  @OWNER
+
+# Database schema and Oracle troubleshooting (DBA review)
+/db/oracle/                               @OWNER
+
+# Platform: image, compose, Helm, Terraform
+/Dockerfile                               @OWNER
+/compose.yaml                             @OWNER
+/deploy/helm/                             @OWNER
+/deploy/terraform/                        @OWNER
+
+# Observability contract: alert and dashboard changes need SRE review
+/deploy/helm/ocs/files/                   @OWNER
+/deploy/observability/                    @OWNER
+/docs/architecture/interfaces.md          @OWNER
+/docs/runbooks/                           @OWNER
+
+# Supply chain and CI
+/.github/                                 @OWNER
+/.pre-commit-config.yaml                  @OWNER

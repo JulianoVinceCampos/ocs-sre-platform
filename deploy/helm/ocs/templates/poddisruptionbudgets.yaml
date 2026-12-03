@@ -1,0 +1,35 @@
+{{- if .Values.ocs.pdb.enabled }}
+# OCS: never fewer than minAvailable Diameter peers during voluntary disruptions (node
+# drains, cluster upgrades). Each eviction still goes through preStop + DPR + drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "ocs.ocsName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "ocs") | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.ocs.pdb.minAvailable }}
+  unhealthyPodEvictionPolicy: {{ .Values.ocs.pdb.unhealthyPodEvictionPolicy }}
+  selector:
+    matchLabels:
+      {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "ocs") | nindent 6 }}
+{{- end }}
+{{- if .Values.dra.pdb.enabled }}
+---
+# DRA: one pod at a time. Its Diameter clients reconnect through the NLB to the remaining
+# replicas.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "ocs.draName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "dra") | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.dra.pdb.maxUnavailable }}
+  unhealthyPodEvictionPolicy: {{ .Values.dra.pdb.unhealthyPodEvictionPolicy }}
+  selector:
+    matchLabels:
+      {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "dra") | nindent 6 }}
+{{- end }}

@@ -1,0 +1,30 @@
+{{- if .Values.metrics.podMonitor.enabled }}
+{{- $pm := .Values.metrics.podMonitor }}
+{{- range $component := list "ocs" "dra" }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ eq $component "ocs" | ternary (include "ocs.ocsName" $) (include "ocs.draName" $) }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" $ "component" $component) | nindent 4 }}
+    {{- with $pm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  # job="ocs" / job="dra": the value of the pod label app.kubernetes.io/component.
+  jobLabel: app.kubernetes.io/component
+  namespaceSelector:
+    matchNames:
+      - {{ $.Release.Namespace }}
+  selector:
+    matchLabels:
+      {{- include "ocs.componentSelectorLabels" (dict "ctx" $ "component" $component) | nindent 6 }}
+  podMetricsEndpoints:
+    - port: admin
+      path: /metrics
+      interval: {{ $pm.interval }}
+      scrapeTimeout: {{ $pm.scrapeTimeout }}
+{{- end }}
+{{- end }}

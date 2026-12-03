@@ -1,0 +1,12 @@
+{{- if .Values.ocs.tariffsOverride }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ocs.tariffsName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "ocs") | nindent 4 }}
+data:
+  tariffs.toml: |-
+    {{- .Values.ocs.tariffsOverride | nindent 4 }}
+{{- end }}

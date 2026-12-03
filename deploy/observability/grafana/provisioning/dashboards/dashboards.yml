@@ -1,0 +1,17 @@
+# Dashboards are code: provisioned read-only from deploy/helm/ocs/files/dashboards
+# (mounted at /etc/grafana/dashboards/ocs by compose.yaml). Edit the JSON in Git;
+# UI changes are rejected so the lab never diverges from what the chart ships.
+apiVersion: 1
+
+providers:
+  - name: ocs
+    orgId: 1
+    folder: OCS
+    folderUid: ocs
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards/ocs
+      foldersFromFilesStructure: false

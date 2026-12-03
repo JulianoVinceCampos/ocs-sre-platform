@@ -1,0 +1,46 @@
+# helm test: ocs-netprobe against the DRA Service. Exercises DNS, TCP connect, CER/CEA and
+# DWR/DWA through the real Service and the DRA NetworkPolicy (this pod carries the
+# component=test label admitted on the Diameter port).
+# Exit codes: 0 ok | 2 DNS | 3 TCP refused | 4 TCP timeout | 5 CER failed | 6 no DWA.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ printf "%s-test-diameter" (include "ocs.fullname" . | trunc 49 | trimSuffix "-") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "test") | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: netprobe
+      image: {{ include "ocs.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command: ["ocs-netprobe"]
+      args:
+        - {{ printf "%s:%d" (include "ocs.draFQDN" .) (int .Values.dra.service.port) | quote }}
+        - --count
+        - {{ .Values.tests.netprobe.count | int | quote }}
+        - --timeout
+        - {{ .Values.tests.netprobe.timeout | int | quote }}
+      resources:
+        {{- toYaml .Values.tests.netprobe.resources | nindent 8 }}
+      securityContext:
+        {{- toYaml .Values.containerSecurityContext | nindent 8 }}
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: tmp
+      emptyDir:
+        sizeLimit: 16Mi

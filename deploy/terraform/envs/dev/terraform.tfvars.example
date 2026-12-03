@@ -1,0 +1,41 @@
+# Copy to terraform.tfvars (never committed) and replace every value. The IDs and CIDRs
+# below are documentation examples.
+
+region         = "sa-east-1"
+aws_account_id = "210987654321"
+owner          = "sre-charging"
+cost_center    = "CC-4410-LAB"
+
+vpc_cidr = "10.41.0.0/16"
+
+# Lab Diameter clients (PGW/SMF simulators, ocs-loadgen hosts). Set transit_gateway_id when
+# they sit outside this VPC; leave it null for clients inside the VPC.
+transit_gateway_id    = null
+diameter_client_cidrs = ["10.110.0.0/24"]
+
+# Engineers' egress (VPN concentrator) allowed on the public API endpoint.
+endpoint_public_access_cidrs = ["203.0.113.10/32"]
+
+cluster_version = "1.34"
+
+admin_role_arns                          = []
+enable_cluster_creator_admin_permissions = true
+
+system_node_group = {
+  instance_types = ["t3.medium"]
+  min_size       = 1
+  max_size       = 2
+  desired_size   = 2
+}
+
+charging_node_group = {
+  instance_types = ["c6i.large", "c6a.large", "c5.large", "m6i.large"]
+  capacity_type  = "SPOT"
+  min_size       = 2
+  max_size       = 4
+  desired_size   = 3
+  taint          = true
+}
+
+ocs_namespace       = "ocs"
+ocs_service_account = "ocs"

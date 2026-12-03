@@ -1,0 +1,59 @@
+{{- if .Values.dra.autoscaling.enabled }}
+# DRA: stateless proxy, CPU-bound on Diameter encode/decode. Scales freely.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "ocs.draName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "dra") | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "ocs.draName" . }}
+  minReplicas: {{ .Values.dra.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.dra.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.dra.autoscaling.targetCPUUtilizationPercentage }}
+  {{- with .Values.dra.autoscaling.behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- if .Values.ocs.autoscaling.enabled }}
+---
+# OCS: rendered only with store=oracle (enforced in _helpers.tpl). Balances and reservations
+# are in the database; open sessions stay on their pod through Destination-Host, and only
+# new sessions are spread over the new ring by the DRA rendezvous hash.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "ocs.ocsName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "ocs") | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: {{ include "ocs.ocsName" . }}
+  minReplicas: {{ .Values.ocs.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.ocs.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.ocs.autoscaling.targetCPUUtilizationPercentage }}
+  {{- with .Values.ocs.autoscaling.behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

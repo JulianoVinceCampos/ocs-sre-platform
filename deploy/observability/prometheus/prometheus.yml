@@ -1,0 +1,65 @@
+# Prometheus for the compose lab. In Kubernetes the chart ships a ServiceMonitor and a
+# PrometheusRule instead; the rule file mounted below is the same one the chart embeds.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+  external_labels:
+    cluster: compose-lab
+    environment: lab
+
+rule_files:
+  - /etc/prometheus/rules/*.yaml
+
+alerting:
+  alertmanagers:
+    - api_version: v2
+      static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  # DNS service discovery against Docker's embedded resolver instead of static targets:
+  # ocs-oracle only exists when the `oracle` profile is up, and a static target would sit
+  # at up == 0 (and trip OCSNotReady) whenever it is not. A name that does not resolve
+  # simply yields no target.
+  - job_name: ocs
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: [ocs-1, ocs-2, ocs-oracle]
+        type: A
+        port: 9300
+        refresh_interval: 15s
+    relabel_configs:
+      # Stable, human-readable instance label (container IPs change on every restart).
+      - source_labels: [__meta_dns_name]
+        target_label: instance
+        replacement: ${1}:9300
+    # Cardinality guard rails: a scrape that exceeds them fails as a whole and shows up
+    # as up == 0 plus scrape_samples_post_metric_relabeling, instead of silently
+    # bloating the TSDB.
+    sample_limit: 20000
+    label_limit: 30
+    label_value_length_limit: 200
+
+  - job_name: dra
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: [dra]
+        type: A
+        port: 9300
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: instance
+        replacement: ${1}:9300
+    sample_limit: 5000
+    label_limit: 30
+    label_value_length_limit: 200
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]

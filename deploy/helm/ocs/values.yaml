@@ -1,0 +1,483 @@
+# Default values for the ocs chart.
+#
+# Topology rendered by this chart:
+#
+#   PGW/PCEF, SMF (core network) --TCP 3868--> internal NLB --> DRA Deployment
+#   DRA --one long-lived Diameter connection per OCS pod--> OCS StatefulSet (headless Service)
+#   SMF (5G, in-cluster) --HTTP 8080--> Nchf ClusterIP Service --> OCS pods
+#
+# The DRA discovers OCS pods by resolving the headless Service DNS name periodically and
+# routes by Destination-Host when present, otherwise by rendezvous hashing of Session-Id.
+# See README.md for the reasoning behind each choice.
+
+# -- Override the chart name used in resource names.
+nameOverride: ""
+# -- Override the resource name prefix. OCS pod names derive from it and the pod name is the
+# Diameter Origin-Host (ocs-0.<realm>): changing it on a live system renames every peer and
+# invalidates every Destination-Host cached by the clients.
+fullnameOverride: ""
+
+# -- Extra labels added to every rendered resource.
+commonLabels: {}
+
+# -- Cluster DNS domain, used to build the DRA upstream FQDN.
+clusterDomain: cluster.local
+
+# -- Diameter Origin-Realm shared by OCS and DRA (OCS_ORIGIN_REALM / DRA_ORIGIN_REALM).
+realm: ocs.lab
+
+image:
+  repository: ghcr.io/OWNER/ocs-sre-platform
+  # -- Image tag. Defaults to .Chart.AppVersion.
+  tag: ""
+  # -- Image digest (sha256:...). When set it takes precedence over the tag; pin digests in
+  # production so a re-pushed tag never changes what a StatefulSet restart pulls.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Pod-level security context shared by OCS, DRA and the test pod. Compliant with the
+# Pod Security Standards "restricted" profile: label the namespace with
+# pod-security.kubernetes.io/enforce=restricted.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  # Skip the recursive chown of /app/var on every start once ownership is correct.
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities:
+    drop:
+      - ALL
+
+# Default egress/ingress plumbing shared by both NetworkPolicies.
+networkPolicy:
+  # -- Render NetworkPolicies for OCS and DRA (default deny, explicit allow). On EKS the
+  # VPC CNI enforces them when the addon runs with enableNetworkPolicy=true.
+  enabled: true
+  # 5G SMF clients of Nchf (port 8080). Namespaces must carry this label.
+  nchfClients:
+    namespaceSelector:
+      matchLabels:
+        nf-type: smf
+    # -- Optional pod selector inside those namespaces (empty = every pod).
+    podSelector: {}
+  # Prometheus scraping the admin port (9300).
+  monitoring:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: monitoring
+    # -- Optional pod selector, e.g. {matchLabels: {app.kubernetes.io/name: prometheus}}.
+    podSelector: {}
+  # Cluster DNS. Adjust when running NodeLocal DNSCache or a non-standard CoreDNS label.
+  dns:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    podSelector:
+      matchLabels:
+        k8s-app: kube-dns
+
+# ---------------------------------------------------------------------------------------
+# OCS (ocs-server): StatefulSet + headless Service
+# ---------------------------------------------------------------------------------------
+ocs:
+  # -- Number of OCS pods. Each pod is an individual Diameter peer of the DRA.
+  replicaCount: 3
+
+  # -- Balance/reservation store: memory | oracle.
+  # memory: balances, reservations and sessions live in the memory of each pod (lab/demo).
+  # oracle: balances and reservations live in Oracle; sessions are still per pod.
+  store: memory
+
+  # -- Synthetic subscribers seeded at boot (OCS_SEED_SUBSCRIBERS, store=memory only).
+  seedSubscribers: 1000
+  # -- Default Validity-Time in seconds (OCS_VALIDITY_TIME). Upper bound on how long a
+  # reservation of a vanished session stays held before it expires.
+  validityTime: 600
+  # -- Drain time on SIGTERM (OCS_DRAIN_SECONDS): /readyz turns 503, DPR is sent to every
+  # peer and in-flight requests get this long to complete before the process exits.
+  drainSeconds: 10
+  # -- Device-Watchdog Tw in seconds (OCS_WATCHDOG_INTERVAL, RFC 3539).
+  watchdogInterval: 30
+  # -- OCS_LOG_LEVEL (JSON logs on stdout).
+  logLevel: INFO
+
+  # -- Optional tariff plan (TOML) replacing the one baked into the image. Rendered into a
+  # ConfigMap mounted at /etc/ocs/tariffs.toml (OCS_TARIFF_FILE); a checksum annotation
+  # rolls the pods when it changes.
+  tariffsOverride: ""
+
+  oracle:
+    # -- OCS_ORACLE_DSN, e.g. oracle-db.oracle.svc.cluster.local:1521/OCSPDB. Required when
+    # store=oracle.
+    dsn: ""
+    # -- Existing Secret holding the database credentials. Required when store=oracle;
+    # credentials are never accepted as plain values.
+    existingSecret: ""
+    usernameKey: username
+    passwordKey: password
+    # -- CIDRs the OCS may reach the database on (NetworkPolicy egress). Required when
+    # store=oracle and networkPolicy.enabled. Use the RDS/Exadata subnet, not 0.0.0.0/0.
+    egressCidrs: []
+    # -- Listener port allowed by the NetworkPolicy egress rule.
+    port: 1521
+
+  ports:
+    diameter: 3868
+    nchf: 8080
+    admin: 9300
+
+  # ClusterIP Service for Nchf (5G SMF clients inside the cluster). Nchf_ConvergedCharging
+  # create can land on any pod; the ChargingData resource lives in the pod that created
+  # it, so update/release must reach that same instance (pods are addressable as
+  # <pod>.<fullname>-headless.<namespace>.svc). The NetworkPolicy admits SMF traffic to
+  # the pods directly for that reason.
+  nchfService:
+    enabled: true
+    port: 8080
+    annotations: {}
+
+  # -- Parallel: pods start and stop independently (no ordinal ordering is needed; each pod
+  # is a self-contained Diameter peer), so a full restart recovers all peers at once instead
+  # of one by one. Immutable once the StatefulSet exists.
+  podManagementPolicy: Parallel
+
+  # -- Rolling update. Set rollingUpdate.partition=N to canary: only ordinals >= N are
+  # updated (e.g. partition=2 updates ocs-2 only, compare its SLIs, then lower to 0).
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      partition: 0
+
+  # -- A replaced pod must stay Ready this long before the next one is rolled. Keep it
+  # above dra.discoveryInterval so every DRA has resolved and connected to the new pod
+  # before the next pod leaves the ring.
+  minReadySeconds: 15
+
+  # Graceful shutdown budget: preStop sleep + drainSeconds + margin must fit in the grace
+  # period (enforced at render time). Sequence:
+  #   1. pod deleted: EndpointSlice marks it not ready, DNS stops returning it, so the DRA
+  #      stops choosing it for new sessions at the next discovery;
+  #   2. preStop sleep keeps serving CCR-U/T of its open sessions meanwhile;
+  #   3. SIGTERM: /readyz 503, DPR to the DRAs, drain, exit.
+  terminationGracePeriodSeconds: 30
+  preStopSleepSeconds: 5
+
+  # Memory request == limit: the OCS keeps balances and sessions in RAM, an OOM kill under
+  # node pressure is the worst failure mode. No CPU limit: CFS throttling shows up directly
+  # in CCR p99 latency, the request already guarantees the CPU share.
+  resources:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      memory: 512Mi
+
+  persistence:
+    # -- volumeClaimTemplates for /app/var (CDRs in var/cdr, ledger in var/ledger). When
+    # disabled an emptyDir is used and CDRs are lost with the pod.
+    enabled: true
+    # -- StorageClass ("" = cluster default, "-" = no dynamic provisioning). EBS volumes are
+    # zonal: use a class with volumeBindingMode WaitForFirstConsumer so the volume follows
+    # the zone picked by the topology spread constraints.
+    storageClassName: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+    # -- CDRs and ledger are billing records: keep the PVCs when the StatefulSet is deleted
+    # or scaled in, so revenue assurance (ocs-ra) can still reconcile them.
+    retentionPolicy:
+      whenDeleted: Retain
+      whenScaled: Retain
+    # -- Size limit of the emptyDir used when persistence is disabled.
+    emptyDirSizeLimit: 1Gi
+
+  # -- Size limit of the writable /tmp (the root filesystem is read-only).
+  tmpSizeLimit: 64Mi
+
+  # Probe timings; all probes hit the admin port. startupProbe gates liveness so a slow boot
+  # (subscriber seeding, Oracle pool warm-up) is not mistaken for a hang.
+  probes:
+    startup:
+      periodSeconds: 2
+      timeoutSeconds: 2
+      failureThreshold: 30
+    readiness:
+      periodSeconds: 5
+      timeoutSeconds: 2
+      failureThreshold: 2
+      successThreshold: 1
+    liveness:
+      periodSeconds: 10
+      timeoutSeconds: 2
+      failureThreshold: 3
+
+  pdb:
+    enabled: true
+    # -- With 3 replicas, one voluntary disruption at a time. Must stay below the replica
+    # count (render fails otherwise: a PDB that allows zero disruptions blocks node drains).
+    minAvailable: 2
+    # -- AlwaysAllow lets a drain evict a pod that is already not Ready (e.g. CrashLoop)
+    # instead of blocking the node drain behind it.
+    unhealthyPodEvictionPolicy: AlwaysAllow
+
+  # HPA for the OCS. Only allowed with store=oracle (render fails otherwise): with
+  # store=memory every pod keeps its own balances and reservations in RAM and there is no
+  # resharding or migration. Scale-in would discard the state held by the removed pod and
+  # scale-out would start a pod with freshly seeded balances. With store=oracle balances
+  # and reservations are external; open sessions stay pinned through Destination-Host and
+  # only new sessions (CCR-I, no Destination-Host) are rebalanced by the rendezvous hash.
+  autoscaling:
+    enabled: false
+    minReplicas: 3
+    maxReplicas: 9
+    targetCPUUtilizationPercentage: 60
+    # Scale out fast, scale in slowly: every removed pod sends DPR and its open sessions
+    # get 3002 on the next CCR-U until the PGW/SMF re-initiates.
+    behavior:
+      scaleUp:
+        stabilizationWindowSeconds: 0
+        policies:
+          - type: Pods
+            value: 2
+            periodSeconds: 60
+      scaleDown:
+        stabilizationWindowSeconds: 600
+        policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 600
+
+  # -- Topology spread. The chart injects the labelSelector. One pod per zone is a hard
+  # requirement (zone loss must not take two Diameter peers); per-node spread is soft.
+  topologySpreadConstraints:
+    - topologyKey: topology.kubernetes.io/zone
+      maxSkew: 1
+      whenUnsatisfiable: DoNotSchedule
+    - topologyKey: kubernetes.io/hostname
+      maxSkew: 1
+      whenUnsatisfiable: ScheduleAnyway
+
+  # -- Pin to the charging node group created by deploy/terraform, e.g.
+  # {workload: charging}, together with the matching toleration below.
+  nodeSelector: {}
+  # -- e.g. [{key: workload, operator: Equal, value: charging, effect: NoSchedule}]
+  tolerations: []
+  affinity: {}
+  # -- Create a PriorityClass above default workloads for charging pods in production.
+  priorityClassName: ""
+
+  serviceAccount:
+    create: true
+    # -- Defaults to the OCS resource name. Must match the subject trusted by the IRSA role
+    # (deploy/terraform output cdr_writer_role_arn trusts <namespace>:ocs).
+    name: ""
+    # -- e.g. {eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/ocs-prod-cdr-writer}
+    annotations: {}
+
+  podLabels: {}
+  podAnnotations: {}
+  # -- Extra environment variables (list of EnvVar).
+  extraEnv: []
+
+  networkPolicy:
+    # -- Extra ingress rules (list of NetworkPolicyIngressRule).
+    extraIngress: []
+    # -- Extra egress rules, e.g. the S3 gateway endpoint prefix list for CDR uploads.
+    extraEgress: []
+
+# ---------------------------------------------------------------------------------------
+# DRA (ocs-dra): Deployment + LoadBalancer Service
+# ---------------------------------------------------------------------------------------
+dra:
+  # -- Used only when dra.autoscaling.enabled=false.
+  replicaCount: 2
+  # -- DRA_DISCOVERY_INTERVAL: seconds between resolutions of the OCS headless Service.
+  discoveryInterval: 10
+  # -- DRA_REQUEST_TIMEOUT: per forwarded request, seconds.
+  requestTimeout: 2.0
+  # -- DRA_WATCHDOG_INTERVAL: Tw towards the OCS upstreams. Lower than the OCS Tw so a
+  # silent upstream (partition, frozen process) is detected in about 2 x Tw.
+  watchdogInterval: 6
+
+  ports:
+    diameter: 3868
+    admin: 9300
+
+  # -- Source CIDRs of the Diameter clients (PGW/PCEF, SMF, IMS AS, SMSC) arriving through
+  # Direct Connect / Transit Gateway. Rendered into loadBalancerSourceRanges (NLB security
+  # group) and into the DRA NetworkPolicy (ipBlock). Empty = no external client admitted.
+  clientCidrs: []
+
+  service:
+    # -- LoadBalancer in AWS (internal NLB). Use ClusterIP for kind/minikube labs.
+    type: LoadBalancer
+    port: 3868
+    # -- Only relevant for instance targets. With ip targets the NLB sends straight to the
+    # pod IP (VPC CNI) and kube-proxy is not in the data path. With instance targets use
+    # Local to keep the client IP and avoid a second hop, at the cost of uneven spread.
+    externalTrafficPolicy: Cluster
+    # -- Sources of the NLB health checks on the admin port (the NLB ENIs, i.e. the VPC
+    # CIDR: terraform output vpc_cidr_block). Required with a LoadBalancer Service and
+    # networkPolicy.enabled, otherwise every target is marked unhealthy.
+    healthCheckCidrs:
+      - 10.40.0.0/16
+    # -- Extra Service annotations.
+    annotations: {}
+    # AWS Load Balancer Controller (v2.6+) settings, rendered as service annotations.
+    aws:
+      enabled: true
+      loadBalancerClass: service.k8s.aws/nlb
+      scheme: internal
+      # -- ip: NLB -> pod IP directly (no NodePort, no extra hop). instance: NLB -> NodePort.
+      targetType: ip
+      crossZone: true
+      # -- Keep the PGW/SMF source IP up to the pod: required for the ipBlock rule of the
+      # DRA NetworkPolicy and for logs that identify the peer. Disabled by default on NLB
+      # ip targets.
+      preserveClientIp: true
+      # -- Time a deregistering target keeps existing connections before the NLB closes
+      # them (connection_termination), forcing clients to reconnect to a live DRA.
+      deregistrationDelaySeconds: 30
+      # HTTP health check on /readyz instead of a bare TCP connect on 3868, which Diameter
+      # peers would log as a connection without CER every few seconds.
+      healthCheck:
+        path: /readyz
+        intervalSeconds: 10
+        healthyThreshold: 2
+        unhealthyThreshold: 2
+
+  minReadySeconds: 10
+  terminationGracePeriodSeconds: 30
+  preStopSleepSeconds: 5
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+  probes:
+    startup:
+      periodSeconds: 2
+      timeoutSeconds: 2
+      failureThreshold: 15
+    readiness:
+      periodSeconds: 5
+      timeoutSeconds: 2
+      failureThreshold: 2
+      successThreshold: 1
+    liveness:
+      periodSeconds: 10
+      timeoutSeconds: 2
+      failureThreshold: 3
+
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+    unhealthyPodEvictionPolicy: AlwaysAllow
+
+  # The DRA is stateless (no balances, no sessions), so it scales freely on CPU. Scale-in
+  # still drops the client TCP connections of the removed pod; keep it slow.
+  # With the HPA enabled the Deployment omits spec.replicas: enable it from the first
+  # install, toggling it later on a live release resets replicas once.
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+    behavior:
+      scaleUp:
+        stabilizationWindowSeconds: 0
+        policies:
+          - type: Pods
+            value: 2
+            periodSeconds: 60
+      scaleDown:
+        stabilizationWindowSeconds: 600
+        policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 300
+
+  # -- The chart injects the labelSelector and matchLabelKeys [pod-template-hash] so the
+  # spread is computed per ReplicaSet during rollouts.
+  topologySpreadConstraints:
+    - topologyKey: topology.kubernetes.io/zone
+      maxSkew: 1
+      whenUnsatisfiable: DoNotSchedule
+    - topologyKey: kubernetes.io/hostname
+      maxSkew: 1
+      whenUnsatisfiable: ScheduleAnyway
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+
+  serviceAccount:
+    create: true
+    # -- Defaults to <fullname>-dra. The DRA needs no cloud permissions.
+    name: ""
+    annotations: {}
+
+  podLabels: {}
+  podAnnotations: {}
+  extraEnv: []
+
+  networkPolicy:
+    # -- Extra peers admitted on the Diameter port (list of NetworkPolicyPeer), e.g. an
+    # in-cluster ocs-loadgen: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: loadgen}}}]
+    extraClientPeers: []
+    extraIngress: []
+    extraEgress: []
+
+# ---------------------------------------------------------------------------------------
+# Observability (Prometheus Operator CRDs and Grafana sidecar)
+# ---------------------------------------------------------------------------------------
+metrics:
+  # PodMonitor for OCS and DRA on the admin port (a PodMonitor rather than a ServiceMonitor:
+  # the DRA has no Service exposing 9300). The job label comes from the pod label
+  # app.kubernetes.io/component, giving job="ocs" and job="dra".
+  podMonitor:
+    enabled: false
+    interval: 15s
+    scrapeTimeout: 10s
+    # -- Labels matched by the Prometheus podMonitorSelector (e.g. release: kube-prometheus-stack).
+    labels: {}
+  # PrometheusRule embedding files/prometheus-rules.yaml (SLO burn rates and alerts).
+  prometheusRule:
+    enabled: false
+    # -- Labels matched by the Prometheus ruleSelector.
+    labels: {}
+  # One ConfigMap per files/dashboards/*.json for the Grafana dashboard sidecar.
+  grafanaDashboards:
+    enabled: false
+    # -- Namespace watched by the Grafana sidecar ("" = release namespace).
+    namespace: ""
+    labels:
+      grafana_dashboard: "1"
+    # -- e.g. {grafana_folder: OCS}
+    annotations: {}
+
+# helm test: ocs-netprobe against the DRA Service (TCP connect, CER/CEA, DWR/DWA).
+tests:
+  netprobe:
+    count: 3
+    timeout: 3
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 128Mi

@@ -1,0 +1,21 @@
+# Render Blueprint: the web console on Render's free plan.
+# "New > Blueprint" on render.com and point it at this repository, or use the
+# "Deploy to Render" button in the README. See docs/deploy/free-hosting.md.
+services:
+  - type: web
+    name: ocs-sre-platform
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: OCS_DEMO_TRAFFIC
+        value: "3"
+      - key: OCS_DEMO_AUTOHEAL
+        value: "600"
+      - key: OCS_DEMO_REPO_URL
+        value: https://github.com/OWNER/ocs-sre-platform

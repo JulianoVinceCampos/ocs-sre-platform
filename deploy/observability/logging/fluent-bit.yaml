@@ -1,0 +1,169 @@
+# Fluent Bit (>= 3.0, YAML configuration) running as a DaemonSet: ships the JSON logs of
+# the `ocs` namespace to Elasticsearch and to Splunk HEC.
+#
+# Expected environment (from the DaemonSet spec; credentials from Secrets):
+#   CLUSTER_NAME        logical cluster name added to every record
+#   ES_HOST, ES_PORT    Elasticsearch endpoint (TLS)
+#   ES_USER, ES_PASSWORD
+#   ES_DATA_STREAM      e.g. logs-ocs-prod (data stream naming: logs-<dataset>-<namespace>)
+#   SPLUNK_HEC_HOST, SPLUNK_HEC_PORT, SPLUNK_HEC_TOKEN, SPLUNK_INDEX
+#
+# Mounts: /var/log (read-only) and a hostPath /var/fluent-bit/state for the tail offsets
+# database and the filesystem buffer, so a restart neither re-ships nor loses logs.
+#
+# Log format produced by OCS and DRA (docs/architecture/interfaces.md, section 8):
+#   {"ts":"2026-11-20T12:00:00.123Z","level":"INFO","logger":"ocs.gy","msg":"...",
+#    "node":"ocs-0","event":"ccr.processed","session_id":"...","subscriber":"5511*******0042",
+#    "request_type":"UPDATE","request_number":3,"result_code":2001,"duration_ms":4.2}
+
+env:
+  STATE_DIR: /var/fluent-bit/state
+
+service:
+  flush: 1
+  log_level: info
+  daemon: off
+  http_server: on
+  http_listen: 0.0.0.0
+  http_port: 2020
+  # /api/v1/health turns unhealthy after repeated output errors: wire it to the liveness probe.
+  health_check: on
+  hc_errors_count: 5
+  hc_retry_failure_count: 5
+  hc_period: 60
+  # Retry backoff: base 5 s, capped at 5 min between attempts.
+  scheduler.base: 5
+  scheduler.cap: 300
+  # Filesystem buffering: chunks survive restarts and outages of the destinations;
+  # only storage.max_chunks_up chunks are held in memory at any time.
+  storage.path: ${STATE_DIR}/flb-storage/
+  storage.sync: normal
+  storage.checksum: off
+  storage.max_chunks_up: 128
+  storage.backlog.mem_limit: 64M
+  storage.metrics: on
+
+parsers:
+  # Application JSON line. Event time comes from the application's own `ts` (RFC 3339,
+  # UTC, milliseconds) rather than from the container runtime.
+  - name: ocs_json
+    format: json
+    time_key: ts
+    time_format: "%Y-%m-%dT%H:%M:%S.%L%z"
+    time_keep: on
+
+pipeline:
+  inputs:
+    # File name: <pod>_<namespace>_<container>-<container id>.log
+    - name: tail
+      tag: kube.*
+      path: /var/log/containers/*_ocs_*.log
+      multiline.parser: cri, docker
+      db: ${STATE_DIR}/tail-ocs.db
+      db.locking: true
+      refresh_interval: 5
+      rotate_wait: 30
+      skip_long_lines: on
+      buffer_chunk_size: 64k
+      buffer_max_size: 1M
+      read_from_head: false
+      # Backpressure: up to 64 MB in memory, the rest spills to the filesystem buffer.
+      # When the buffer of an output is full, pause the input instead of dropping data.
+      mem_buf_limit: 64MB
+      storage.type: filesystem
+      storage.pause_on_chunks_overlimit: on
+
+  filters:
+    - name: kubernetes
+      match: kube.*
+      kube_url: https://kubernetes.default.svc:443
+      kube_ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      kube_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+      kube_tag_prefix: kube.var.log.containers.
+      # JSON parsing is done by the parser filter below (with the application timestamp).
+      merge_log: off
+      keep_log: on
+      labels: on
+      annotations: off
+      # Lets a pod opt out with the annotation fluentbit.io/exclude: "true".
+      k8s-logging.exclude: on
+      k8s-logging.parser: off
+      buffer_size: 256k
+      kube_meta_cache_ttl: 300s
+
+    # Lift the application JSON from `log` to the record root. Lines that are not JSON
+    # (interpreter crash before logging is configured) are kept untouched in `log`.
+    - name: parser
+      match: kube.*
+      key_name: log
+      parser: ocs_json
+      reserve_data: on
+      preserve_key: off
+
+    - name: modify
+      match: kube.*
+      add: cluster ${CLUSTER_NAME}
+      remove: _p
+
+    # Defence in depth for LGPD: the application masks `subscriber`, but a regression must
+    # not ship clear MSISDNs. Any all-digit value is masked as 5511*******0042.
+    - name: lua
+      match: kube.*
+      call: mask_subscriber
+      code: |
+        function mask_subscriber(tag, timestamp, record)
+          local s = record["subscriber"]
+          if type(s) == "number" then
+            s = string.format("%.0f", s)
+          end
+          if type(s) == "string" and string.match(s, "^%d+$") and #s >= 8 then
+            record["subscriber"] = string.sub(s, 1, 4) .. "*******" .. string.sub(s, -4)
+            return 1, timestamp, record
+          end
+          return 0, timestamp, record
+        end
+
+  outputs:
+    - name: es
+      match: kube.*
+      host: ${ES_HOST}
+      port: ${ES_PORT}
+      tls: on
+      tls.verify: on
+      http_user: ${ES_USER}
+      http_passwd: ${ES_PASSWORD}
+      # Data stream: append-only "create" operations into logs-<dataset>-<namespace>.
+      index: ${ES_DATA_STREAM}
+      write_operation: create
+      suppress_type_name: on
+      # Deterministic _id per record: a retried bulk request cannot create duplicates.
+      generate_id: on
+      time_key: "@timestamp"
+      # Kubernetes label keys contain dots (app.kubernetes.io/name); mapping them as
+      # objects collides with sibling keys, so dots become underscores.
+      replace_dots: on
+      compress: gzip
+      buffer_size: 512k
+      trace_error: off
+      net.keepalive: on
+      workers: 2
+      retry_limit: 10
+      storage.total_limit_size: 2G
+
+    - name: splunk
+      match: kube.*
+      host: ${SPLUNK_HEC_HOST}
+      port: ${SPLUNK_HEC_PORT}
+      tls: on
+      tls.verify: on
+      splunk_token: ${SPLUNK_HEC_TOKEN}
+      splunk_send_raw: off
+      event_index: ${SPLUNK_INDEX}
+      event_sourcetype: ocs:json
+      # Splunk host = Kubernetes node (record accessor into the metadata added above).
+      event_host: $kubernetes['host']
+      compress: gzip
+      net.keepalive: on
+      workers: 2
+      retry_limit: 10
+      storage.total_limit_size: 1G

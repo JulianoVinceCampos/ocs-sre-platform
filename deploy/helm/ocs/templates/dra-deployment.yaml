@@ -1,0 +1,132 @@
+{{- $dra := .Values.dra }}
+# DRA: stateless Diameter proxy. Clients (PGW/PCEF, SMF) connect to it through the NLB; it
+# keeps one connection per Ready OCS pod, routes by Destination-Host when present and by
+# rendezvous hashing of Session-Id otherwise (CCR-I, events).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ocs.draName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "dra") | nindent 4 }}
+spec:
+  {{- if not $dra.autoscaling.enabled }}
+  replicas: {{ $dra.replicaCount }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  minReadySeconds: {{ $dra.minReadySeconds }}
+  # Surge first: client capacity never drops during a rollout.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "dra") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ocs.componentLabels" (dict "ctx" . "component" "dra") | nindent 8 }}
+        {{- with $dra.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        kubectl.kubernetes.io/default-container: dra
+        {{- with $dra.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "ocs.draServiceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $dra.terminationGracePeriodSeconds }}
+      {{- with $dra.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with $dra.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- include "ocs.topologySpread" (dict "ctx" $ "component" "dra" "constraints" . "matchLabelKeys" (list "pod-template-hash")) | trim | nindent 8 }}
+      {{- end }}
+      {{- with $dra.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $dra.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $dra.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: dra
+          image: {{ include "ocs.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["ocs-dra"]
+          ports:
+            - name: diameter
+              containerPort: {{ $dra.ports.diameter }}
+              protocol: TCP
+            - name: admin
+              containerPort: {{ $dra.ports.admin }}
+              protocol: TCP
+          env:
+            # DRA_ORIGIN_HOST derives from the pod name: each replica is a distinct Diameter
+            # peer towards the OCS (a shared identity would collide in the OCS peer table).
+            - name: DRA_ORIGIN_REALM
+              value: {{ .Values.realm | quote }}
+            - name: DRA_LISTEN
+              value: {{ printf "0.0.0.0:%d" (int $dra.ports.diameter) | quote }}
+            - name: DRA_ADMIN_LISTEN
+              value: {{ printf "0.0.0.0:%d" (int $dra.ports.admin) | quote }}
+            - name: DRA_UPSTREAM_DNS
+              value: {{ include "ocs.upstreamDNS" . | quote }}
+            - name: DRA_DISCOVERY_INTERVAL
+              value: {{ $dra.discoveryInterval | int | quote }}
+            - name: DRA_REQUEST_TIMEOUT
+              value: {{ $dra.requestTimeout | toString | quote }}
+            - name: DRA_WATCHDOG_INTERVAL
+              value: {{ $dra.watchdogInterval | int | quote }}
+            {{- with $dra.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            {{- toYaml $dra.probes.startup | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            {{- toYaml $dra.probes.readiness | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            {{- toYaml $dra.probes.liveness | nindent 12 }}
+          lifecycle:
+            preStop:
+              # Lets the NLB target deregistration and the Service endpoints catch up before
+              # SIGTERM, so new client connections stop landing on this pod first.
+              exec:
+                command: ["sleep", "{{ $dra.preStopSleepSeconds | int }}"]
+          resources:
+            {{- toYaml $dra.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi

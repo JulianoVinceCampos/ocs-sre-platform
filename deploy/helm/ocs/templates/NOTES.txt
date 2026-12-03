@@ -1,0 +1,40 @@
+{{- $ns := .Release.Namespace }}
+{{- $ocsSel := printf "app.kubernetes.io/instance=%s,app.kubernetes.io/component=ocs" .Release.Name }}
+{{- $draSel := printf "app.kubernetes.io/instance=%s,app.kubernetes.io/component=dra" .Release.Name }}
+OCS {{ .Chart.AppVersion }} (chart {{ .Chart.Version }}) installed as release "{{ .Release.Name }}" in namespace "{{ $ns }}".
+
+Store: {{ .Values.ocs.store }}{{ if eq .Values.ocs.store "memory" }} (balances and reservations in pod memory: lab/demo only, do not autoscale){{ end }}
+Diameter peers: {{ include "ocs.ocsName" . }}-0..{{ sub (int .Values.ocs.replicaCount) 1 }}.{{ .Values.realm }} behind DRA {{ include "ocs.draName" . }}
+DRA upstream discovery: {{ include "ocs.upstreamDNS" . }}
+
+1. Rollout and Diameter ring
+
+  kubectl -n {{ $ns }} rollout status statefulset/{{ include "ocs.ocsName" . }}
+  kubectl -n {{ $ns }} rollout status deployment/{{ include "ocs.draName" . }}
+  kubectl -n {{ $ns }} get endpointslices -l kubernetes.io/service-name={{ include "ocs.headlessName" . }}
+
+2. End-to-end Diameter check (CER/CEA + DWR/DWA through the DRA Service)
+
+  helm test {{ .Release.Name }} -n {{ $ns }} --logs
+
+{{- if eq .Values.dra.service.type "LoadBalancer" }}
+
+3. Address given to the PGW/SMF peers (internal NLB, may take a few minutes)
+
+  kubectl -n {{ $ns }} get service {{ include "ocs.draName" . }} -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{"\n"}'
+{{- if empty .Values.dra.clientCidrs }}
+
+  WARNING: dra.clientCidrs is empty. The NLB exists but the DRA NetworkPolicy admits no
+  external Diameter client. Set it to the core-network signalling CIDRs.
+{{- end }}
+{{- end }}
+
+4. Operational triage (read-only)
+
+  scripts/k8s-triage.sh {{ $ns }}
+  kubectl -n {{ $ns }} port-forward pod/{{ include "ocs.ocsName" . }}-0 9300:{{ .Values.ocs.ports.admin }}   # /metrics /healthz /readyz
+
+Selectors: OCS "{{ $ocsSel }}", DRA "{{ $draSel }}".
+{{- if not .Values.metrics.podMonitor.enabled }}
+Metrics scraping is off: set metrics.podMonitor.enabled=true with the Prometheus Operator.
+{{- end }}

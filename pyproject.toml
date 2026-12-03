@@ -1,0 +1,87 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ocs-sre-platform"
+version = "0.1.0"
+description = "Online Charging System (Diameter Gy/Ro + 5G Nchf) with an SRE platform: DRA, observability, IaC and reliability tooling"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+keywords = ["ocs", "diameter", "gy", "ro", "dcca", "nchf", "charging", "telecom", "sre"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Operating System :: POSIX :: Linux",
+  "Topic :: Communications :: Telephony",
+  "Topic :: System :: Monitoring",
+]
+# Deliberately empty: the runtime is stdlib-only (smaller attack surface, no supply-chain drift).
+dependencies = []
+
+[project.optional-dependencies]
+oracle = ["oracledb>=2.4"]
+dev = ["pytest>=8.2", "pytest-cov>=5.0", "ruff>=0.6", "mypy>=1.11", "bandit>=1.7"]
+
+[project.scripts]
+ocs-server = "ocs.server:main"
+ocs-dra = "ocs.dra.proxy:main"
+ocs-loadgen = "ocs.tools.loadgen:main"
+ocs-pcap = "ocs.tools.diameter_pcap:main"
+ocs-netprobe = "ocs.tools.netprobe:main"
+ocs-oracle-doctor = "ocs.tools.oracle_doctor:main"
+ocs-oracle-schema = "ocs.store.oracle:schema_main"
+ocs-ra = "ocs.tools.revenue_assurance:main"
+ocs-slo = "ocs.sre.slo:main"
+ocs-vendor-sla = "ocs.sre.vendor_sla:main"
+ocs-demo = "ocs.demo.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"ocs.demo" = ["static/*", "samples/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = ["oracle: integration tests that need a real Oracle database (OCS_ORACLE_DSN)"]
+
+[tool.coverage.run]
+source = ["ocs"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_lines = ["pragma: no cover", "if __name__ == .__main__.:", "raise NotImplementedError"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PL", "PT", "C4", "RET"]
+ignore = [
+  "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR2004",  # protocol code has many branches/constants by nature
+  "S311",                                                  # random is used for ids/jitter, not crypto
+  "PT009", "PT027",                                        # tests use unittest.TestCase so they run without pytest
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S104", "S105", "S106", "PLC0415", "PT"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["oracledb", "oracledb.*"]
+ignore_missing_imports = true
+
+[tool.bandit]
+exclude_dirs = ["tests"]

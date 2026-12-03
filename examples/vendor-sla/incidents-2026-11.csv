@@ -1,0 +1,8 @@
+id,severity,opened_at,responded_at,restored_at,service_impact,attributable,maintenance,summary
+INC-1101,P2,2026-11-03T02:10:00Z,2026-11-03T02:31:00Z,2026-11-03T02:58:00Z,true,vendor,false,Latência de CCR acima de 200 ms após patch do fornecedor
+INC-1102,P3,2026-11-05T14:00:00Z,2026-11-05T15:20:00Z,2026-11-06T10:00:00Z,false,vendor,false,Relatório de CDR com campo de zona vazio
+INC-1103,P1,2026-11-11T19:42:00Z,2026-11-11T20:05:00Z,2026-11-11T20:38:00Z,true,vendor,false,Nó de tarifação sem resposta (5012) após falha de memória
+INC-1104,P1,2026-11-14T03:00:00Z,2026-11-14T03:04:00Z,2026-11-14T04:10:00Z,true,vendor,true,Janela de manutenção anunciada (upgrade de versão)
+INC-1105,P2,2026-11-19T09:15:00Z,2026-11-19T10:02:00Z,2026-11-19T18:40:00Z,false,vendor,false,Falha de reconexão Diameter com o DRA secundário
+INC-1106,P2,2026-11-22T22:30:00Z,2026-11-22T22:41:00Z,2026-11-23T00:05:00Z,true,customer,false,Regra de firewall alterada pelo cliente bloqueou a porta 3868
+INC-1107,P3,2026-11-28T11:00:00Z,2026-11-28T11:35:00Z,,false,vendor,false,Painel de saldo do autoatendimento com atraso

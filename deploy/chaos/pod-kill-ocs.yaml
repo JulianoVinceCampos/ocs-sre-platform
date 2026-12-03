@@ -1,0 +1,32 @@
+# Experiment 1: abrupt loss of one OCS pod (crash, OOM kill, node failure).
+#
+# Hypothesis: the DRA sees the Diameter connection drop, fails over at once, keeps routing
+# new sessions (CCR-I) to the surviving pods via rendezvous hashing and answers 3002 only
+# for CCR-U/T addressed (Destination-Host) to the killed pod. The StatefulSet recreates the
+# pod with the same name and Origin-Host, the DRA reconnects at the next discovery, and the
+# availability SLI stays within the fast-burn threshold.
+#
+# gracePeriod 0 is deliberate: no preStop, no DPR, no drain. Graceful termination is
+# exercised by every rolling update; this experiment covers the ungraceful path.
+# Chaos Mesh deletes the pod directly, so the PodDisruptionBudget is NOT consulted
+# (use `kubectl drain` to test the PDB).
+#
+# Steady state, abort conditions and expected behaviour: deploy/chaos/README.md.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: ocs-pod-kill
+  namespace: ocs
+  labels:
+    app.kubernetes.io/part-of: ocs-sre-platform
+    chaos.ocs-sre-platform/experiment: pod-kill
+spec:
+  action: pod-kill
+  mode: one
+  gracePeriod: 0
+  selector:
+    namespaces:
+      - ocs
+    labelSelectors:
+      app.kubernetes.io/instance: ocs
+      app.kubernetes.io/component: ocs

@@ -1,0 +1,21 @@
+# Allowlist: only what the image needs reaches the build context. Anything else
+# (.git, .env files, local venvs, captures with subscriber data, Terraform state)
+# can never leak into a layer by accident.
+*
+
+!pyproject.toml
+!README.md
+!LICENSE
+!src
+!config
+!db/oracle
+!examples
+
+# Re-exclude build and tool residue inside the allowed paths.
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.mypy_cache
+**/.pytest_cache
+**/.ruff_cache
+**/.DS_Store

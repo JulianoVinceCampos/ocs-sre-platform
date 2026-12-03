@@ -1,0 +1,62 @@
+{{- $svc := .Values.dra.service }}
+{{- $aws := $svc.aws }}
+{{- $isLB := eq $svc.type "LoadBalancer" }}
+# Diameter entry point for the core network. In AWS: internal NLB provisioned by the AWS
+# Load Balancer Controller, reachable from the PGW/SMF signalling networks over Direct
+# Connect / Transit Gateway, restricted to dra.clientCidrs.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ocs.draName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "dra") | nindent 4 }}
+  {{- if or (and $isLB $aws.enabled) $svc.annotations }}
+  annotations:
+    {{- if and $isLB $aws.enabled }}
+    service.beta.kubernetes.io/aws-load-balancer-scheme: {{ $aws.scheme | quote }}
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: {{ $aws.targetType | quote }}
+    # Cross-zone keeps the DRAs evenly loaded when clients resolve and pin a single NLB
+    # zonal IP (typical for Diameter peers configured with one address).
+    service.beta.kubernetes.io/aws-load-balancer-attributes: {{ printf "load_balancing.cross_zone.enabled=%t" $aws.crossZone | quote }}
+    service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: {{ printf "preserve_client_ip.enabled=%t,deregistration_delay.timeout_seconds=%d,deregistration_delay.connection_termination.enabled=true" $aws.preserveClientIp (int $aws.deregistrationDelaySeconds) | quote }}
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: "http"
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-port: {{ .Values.dra.ports.admin | int | quote }}
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-path: {{ $aws.healthCheck.path | quote }}
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-interval: {{ $aws.healthCheck.intervalSeconds | int | quote }}
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-healthy-threshold: {{ $aws.healthCheck.healthyThreshold | int | quote }}
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-unhealthy-threshold: {{ $aws.healthCheck.unhealthyThreshold | int | quote }}
+    {{- end }}
+    {{- with $svc.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  type: {{ $svc.type }}
+  {{- if $isLB }}
+  {{- if $aws.enabled }}
+  # Selects the AWS Load Balancer Controller instead of the legacy in-tree provider.
+  # Immutable once the Service exists.
+  loadBalancerClass: {{ $aws.loadBalancerClass }}
+  {{- if eq $aws.targetType "ip" }}
+  # ip targets: the NLB registers pod IPs, NodePorts would only widen the attack surface.
+  allocateLoadBalancerNodePorts: false
+  {{- end }}
+  {{- end }}
+  # externalTrafficPolicy only matters when traffic enters through a NodePort (instance
+  # targets). With ip targets the NLB reaches the pod directly and the source IP is kept by
+  # preserve_client_ip; with instance targets use Local, or the node SNATs the client.
+  externalTrafficPolicy: {{ $svc.externalTrafficPolicy }}
+  {{- with .Values.dra.clientCidrs }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  selector:
+    {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "dra") | nindent 4 }}
+  ports:
+    - name: diameter
+      port: {{ $svc.port }}
+      targetPort: diameter
+      protocol: TCP
+      appProtocol: diameter

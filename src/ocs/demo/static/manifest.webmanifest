@@ -1,0 +1,14 @@
+{
+  "name": "OCS SRE Platform",
+  "short_name": "OCS SRE",
+  "description": "Tarifação online (OCS) com Diameter Gy, 5G Nchf, DRA e ferramentas de SRE.",
+  "lang": "pt-BR",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#2563eb",
+  "icons": [
+    { "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

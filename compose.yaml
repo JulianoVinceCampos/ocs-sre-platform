@@ -1,0 +1,329 @@
+# Local lab: 2 OCS behind a DRA, Prometheus + Alertmanager + Grafana.
+#
+#   docker compose up -d --build                     # core stack
+#   docker compose --profile load run --rm loadgen   # Gy load through the DRA, pcap in /app/var
+#   docker compose --profile oracle up -d            # Oracle Free + schema + OCS on Oracle
+#   docker compose up --build demo                   # web console only: http://127.0.0.1:8000
+#
+# Prometheus  http://127.0.0.1:9090   Alertmanager http://127.0.0.1:9093
+# Grafana     http://127.0.0.1:3000   (anonymous Viewer; admin password from GRAFANA_ADMIN_PASSWORD)
+# Diameter    127.0.0.1:3868 -> DRA   (ocs-oracle direct on 127.0.0.1:3869)
+#
+# Rules and dashboards are mounted from deploy/helm/ocs/files: the same files the Helm
+# chart ships, so the lab and Kubernetes never drift.
+
+name: ocs-sre-platform
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=16m
+  pids_limit: 256
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+# One image for every role. Built once (by ocs-1) with the oracle extra so the same tag
+# also serves the `oracle` profile; the release image defaults to EXTRAS="".
+x-ocs-image: &ocs-image
+  image: ocs-sre-platform:local
+  pull_policy: never
+  init: true
+
+x-ocs-healthcheck: &ocs-healthcheck
+  # Compose has a single health concept; gate dependants on readiness, not liveness.
+  test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9300/readyz', timeout=2).status == 200 else 1)"]
+  interval: 5s
+  timeout: 3s
+  retries: 12
+  start_period: 10s
+
+x-ocs-env: &ocs-env
+  OCS_ORIGIN_REALM: ocs.lab
+  OCS_LOG_LEVEL: ${OCS_LOG_LEVEL:-INFO}
+  OCS_DRAIN_SECONDS: "10"
+
+services:
+  ocs-1:
+    <<: [*hardening, *ocs-image]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        EXTRAS: ${OCS_IMAGE_EXTRAS:-oracle}
+    pull_policy: build
+    hostname: ocs-1
+    command: ["ocs-server"]
+    environment:
+      <<: *ocs-env
+      OCS_ORIGIN_HOST: ocs-1.ocs.lab
+    volumes:
+      - ocs-1-var:/app/var
+    ports:
+      - "127.0.0.1:8080:8080"   # Nchf_ConvergedCharging
+    healthcheck: *ocs-healthcheck
+    stop_grace_period: 20s      # > OCS_DRAIN_SECONDS
+    mem_limit: 512m
+    restart: unless-stopped
+
+  ocs-2:
+    <<: [*hardening, *ocs-image]
+    hostname: ocs-2
+    command: ["ocs-server"]
+    environment:
+      <<: *ocs-env
+      OCS_ORIGIN_HOST: ocs-2.ocs.lab
+    volumes:
+      - ocs-2-var:/app/var
+    healthcheck: *ocs-healthcheck
+    stop_grace_period: 20s
+    mem_limit: 512m
+    restart: unless-stopped
+
+  dra:
+    <<: [*hardening, *ocs-image]
+    hostname: dra
+    command: ["ocs-dra"]
+    environment:
+      DRA_ORIGIN_HOST: dra.ocs.lab
+      DRA_ORIGIN_REALM: ocs.lab
+      DRA_UPSTREAMS: ocs-1:3868,ocs-2:3868
+      DRA_REQUEST_TIMEOUT: "2.0"
+      DRA_WATCHDOG_INTERVAL: "6"
+    ports:
+      - "127.0.0.1:3868:3868"   # clients (PGW/SMF simulators) enter through the DRA
+    healthcheck: *ocs-healthcheck
+    stop_grace_period: 15s
+    mem_limit: 256m
+    restart: unless-stopped
+    depends_on:
+      ocs-1:
+        condition: service_healthy
+      ocs-2:
+        condition: service_healthy
+
+  loadgen:
+    <<: [*hardening, *ocs-image]
+    profiles: ["load"]
+    command:
+      - ocs-loadgen
+      - --target
+      - dra:3868
+      - --sessions
+      - "2000"
+      - --concurrency
+      - "50"
+      - --pcap
+      - /app/var/capture.pcap
+    volumes:
+      - loadgen-var:/app/var   # analyse: docker compose --profile load run --rm loadgen ocs-pcap /app/var/capture.pcap
+    healthcheck:
+      disable: true
+    restart: "no"
+    depends_on:
+      dra:
+        condition: service_healthy
+
+  # ------------------------------------------------------------------ profile: demo
+  # The whole platform in one process behind one HTTP port (what the free hosts run).
+  # Naming the service on the command line starts it without activating the profile.
+  demo:
+    <<: *hardening
+    profiles: ["demo"]
+    image: ocs-sre-platform:demo
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        EXTRAS: ""
+    pull_policy: build
+    init: true
+    command: ["ocs-demo"]
+    environment:
+      PORT: "8000"
+      OCS_DEMO_TRAFFIC: ${OCS_DEMO_TRAFFIC:-3}
+      OCS_DEMO_REPO_URL: ${OCS_DEMO_REPO_URL:-https://github.com/OWNER/ocs-sre-platform}
+    volumes:
+      - demo-var:/app/var
+    ports:
+      - "127.0.0.1:8000:8000"   # web console
+      - "127.0.0.1:3870:3868"   # Diameter into the demo's DRA (ocs-loadgen --target 127.0.0.1:3870)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2).status == 200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    stop_grace_period: 10s
+    mem_limit: 512m
+    restart: unless-stopped
+
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=35d     # > 30-day SLO window
+      - --storage.tsdb.retention.size=4GB
+      - --web.listen-address=:9090
+      - --web.console.libraries=/usr/share/prometheus/console_libraries
+      - --web.console.templates=/usr/share/prometheus/consoles
+    volumes:
+      - ./deploy/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/helm/ocs/files/prometheus-rules.yaml:/etc/prometheus/rules/ocs.yaml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+    mem_limit: 1g
+    restart: unless-stopped
+    depends_on:
+      alertmanager:
+        condition: service_healthy
+
+  alertmanager:
+    <<: *hardening
+    image: prom/alertmanager:v0.27.0
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.listen-address=:9093
+      - --cluster.listen-address=   # single replica, no gossip mesh
+    volumes:
+      - ./deploy/observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    mem_limit: 128m
+    restart: unless-stopped
+
+  grafana:
+    <<: *hardening
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}   # lab default, override in .env
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_LOG_MODE: console
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/ocs/ocs-overview.json
+    volumes:
+      - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/helm/ocs/files/dashboards:/etc/grafana/dashboards/ocs:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+    mem_limit: 256m
+    restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_healthy
+
+  # ------------------------------------------------------------------ profile: oracle
+  oracle:
+    profiles: ["oracle"]
+    image: gvenzl/oracle-free:23-slim
+    # The database writes all over its filesystem and runs its own init as the oracle
+    # user, so read_only/cap_drop are not applied here; it is only reachable from
+    # this project network and from 127.0.0.1.
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      ORACLE_RANDOM_PASSWORD: "yes"     # SYS/SYSTEM are never used by the application
+      APP_USER: ocs
+      APP_USER_PASSWORD: ${OCS_ORACLE_PASSWORD:-ocs_lab_only}   # gitleaks:allow (lab default)
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+    ports:
+      - "127.0.0.1:1521:1521"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+
+  oracle-schema:
+    <<: [*hardening, *ocs-image]
+    profiles: ["oracle"]
+    command:
+      - ocs-oracle-schema
+      - apply
+      - --dsn
+      - oracle:1521/FREEPDB1
+      - --user
+      - ocs
+      - --password-env
+      - OCS_ORACLE_PASSWORD
+      - --dir
+      - /app/db/oracle/schema
+    environment:
+      OCS_ORACLE_PASSWORD: ${OCS_ORACLE_PASSWORD:-ocs_lab_only}   # gitleaks:allow (lab default)
+    healthcheck:
+      disable: true
+    restart: "no"
+    depends_on:
+      oracle:
+        condition: service_healthy
+
+  ocs-oracle:
+    <<: [*hardening, *ocs-image]
+    profiles: ["oracle"]
+    hostname: ocs-oracle
+    command: ["ocs-server"]
+    environment:
+      <<: *ocs-env
+      OCS_ORIGIN_HOST: ocs-oracle.ocs.lab
+      OCS_STORE: oracle
+      OCS_ORACLE_DSN: oracle:1521/FREEPDB1
+      OCS_ORACLE_USER: ocs
+      OCS_ORACLE_PASSWORD: ${OCS_ORACLE_PASSWORD:-ocs_lab_only}   # gitleaks:allow (lab default)
+    volumes:
+      - ocs-oracle-var:/app/var
+    ports:
+      - "127.0.0.1:3869:3868"
+    healthcheck: *ocs-healthcheck
+    stop_grace_period: 20s
+    mem_limit: 512m
+    restart: unless-stopped
+    depends_on:
+      oracle-schema:
+        condition: service_completed_successfully
+
+volumes:
+  ocs-1-var:
+  ocs-2-var:
+  ocs-oracle-var:
+  loadgen-var:
+  demo-var:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+  oracle-data:

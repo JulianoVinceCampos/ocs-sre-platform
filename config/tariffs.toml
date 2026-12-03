@@ -1,0 +1,96 @@
+# Lab tariff plan. Prices are in BRL per `price_unit` service units; internally money is
+# integer micro-units (1 BRL = 1_000_000) and every charge is rounded up to the micro.
+# Validated at load time: every service must have a price for every zone x band.
+
+[plan]
+id = "PRE-PAGO-LAB"
+currency = "BRL"
+timezone = "America/Sao_Paulo"
+home_plmn = "00101"          # ITU-T test PLMN (MCC 001, MNC 01)
+quota_threshold_pct = 20     # PCEF re-authorizes when 20% of the grant is left
+
+# ---------------------------------------------------------------------- zones (serving PLMN)
+[[zones]]
+id = "home"
+plmns = ["00101"]
+
+[[zones]]
+id = "national"              # national roaming / RAN sharing partners
+mcc = ["724"]
+
+[[zones]]
+id = "mercosul"
+mcc = ["722", "744", "748"]  # Argentina, Paraguay, Uruguay
+
+[[zones]]
+id = "world"
+default = true
+
+# ---------------------------------------------------------------------- time bands (local time)
+[[bands]]
+id = "peak"
+days = ["mon", "tue", "wed", "thu", "fri"]
+start = "08:00"
+end = "20:00"
+
+[[bands]]
+id = "offpeak"
+default = true
+
+# ---------------------------------------------------------------------- services
+[[services]]
+id = "data"
+unit = "bytes"
+rating_groups = [100, 101]   # 100 internet, 101 social apps (consumes the social pack first)
+service_contexts = ["32251@3gpp.org", "32255@3gpp.org"]
+default_grant = 10485760     # 10 MiB per reservation
+max_grant = 52428800         # never more than 50 MiB outstanding per rating group
+initial_increment = 1024     # charged in 1 KiB blocks
+increment = 1024
+price_unit = 1048576         # prices per MiB
+[services.prices]
+"home/peak" = "0.0400"
+"home/offpeak" = "0.0250"
+"national/*" = "0.0400"
+"mercosul/*" = "0.9000"
+"world/*" = "4.5000"
+
+[[services]]
+id = "selfcare"
+unit = "bytes"
+rating_groups = [999]        # operator app and top-up portal: zero-rated
+default_grant = 5242880
+initial_increment = 1024
+increment = 1024
+price_unit = 1048576
+[services.prices]
+"*/*" = "0"
+
+[[services]]
+id = "voice"
+unit = "seconds"
+rating_groups = [300]
+service_contexts = ["32260@3gpp.org"]
+default_grant = 300          # 5 minutes per reservation
+initial_increment = 30       # 30/6 cadence: first 30 s, then 6 s steps
+increment = 6
+price_unit = 60              # prices per minute
+[services.prices]
+"home/peak" = "1.4900"
+"home/offpeak" = "0.9900"
+"national/*" = "1.4900"
+"mercosul/*" = "4.9000"
+"world/*" = "9.9000"
+
+[[services]]
+id = "sms"
+unit = "events"
+rating_groups = [400]
+service_contexts = ["32274@3gpp.org"]
+default_grant = 1
+price_unit = 1
+[services.prices]
+"home/*" = "0.3900"
+"national/*" = "0.3900"
+"mercosul/*" = "0.9900"
+"world/*" = "1.4900"

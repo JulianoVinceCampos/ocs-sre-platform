@@ -1,0 +1,49 @@
+# SLOs of the online charging service (docs/sre/slo-policy.md).
+# Queries are PromQL templates; {window} is replaced by the evaluation window (5m, 1h, 30d...).
+# Each SLO defines `total` and either `bad` or `good`.
+
+[[slo]]
+name = "ccr-availability"
+description = "CCRs answered without protocol error, overload, internal or rating failure"
+objective = 99.95
+window_days = 30
+total = 'sum(rate(ocs_diameter_requests_total{command="CCR"}[{window}]))'
+bad = 'sum(rate(ocs_diameter_requests_total{command="CCR",result_code=~"3[0-9]{3}|5012|5031"}[{window}]))'
+
+[[slo]]
+name = "ccr-latency"
+description = "CCRs answered within 50 ms"
+objective = 99.0
+window_days = 30
+total = 'sum(rate(ocs_diameter_request_duration_seconds_count{command="CCR"}[{window}]))'
+good = 'sum(rate(ocs_diameter_request_duration_seconds_bucket{command="CCR",le="0.05"}[{window}]))'
+
+# Multi-window, multi-burn-rate alerting (Google SRE Workbook, ch. 5), for a 30-day window:
+#   14.4x over 1h and 5m  -> 2% of the budget in 1 hour  -> page
+#    6x   over 6h and 30m -> 5% of the budget in 6 hours -> page
+#    3x   over 1d and 2h  -> 10% of the budget in 1 day  -> ticket
+#    1x   over 3d and 6h  -> on track to spend it all    -> ticket
+# Same pairs as deploy/helm/ocs/files/prometheus-rules.yaml.
+[[burn_alert]]
+long = "1h"
+short = "5m"
+factor = 14.4
+severity = "page"
+
+[[burn_alert]]
+long = "6h"
+short = "30m"
+factor = 6.0
+severity = "page"
+
+[[burn_alert]]
+long = "1d"
+short = "2h"
+factor = 3.0
+severity = "ticket"
+
+[[burn_alert]]
+long = "3d"
+short = "6h"
+factor = 1.0
+severity = "ticket"

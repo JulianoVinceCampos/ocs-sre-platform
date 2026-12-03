@@ -1,0 +1,66 @@
+# Alertmanager routing for the OCS lab.
+#
+# severity=page   -> on-call pager (wake someone up: users are losing service or revenue now)
+# severity=ticket -> work queue (needs attention within business hours)
+#
+# The receiver URLs are placeholders under the reserved .invalid TLD (RFC 2606) and will
+# fail delivery by design. In a real deployment point them to the paging/ticketing bridge
+# and keep credentials out of this file: webhook_configs[].url_file or
+# http_config.authorization.credentials_file read them from a mounted Secret.
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: ticket-queue          # anything without a known severity still lands somewhere
+  group_by: [alertname, cluster, namespace, job]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+  routes:
+    - receiver: oncall-pager
+      matchers:
+        - severity="page"
+      group_wait: 10s
+      group_interval: 5m
+      repeat_interval: 1h
+    - receiver: ticket-queue
+      matchers:
+        - severity="ticket"
+      group_wait: 5m
+      group_interval: 30m
+      repeat_interval: 24h
+
+inhibit_rules:
+  # One root cause, one page: with no healthy OCS behind the DRA, the per-upstream
+  # tickets and the OCS-side "no Diameter peers" page are consequences, not news.
+  - source_matchers:
+      - alertname="DRANoUpstreamAvailable"
+    target_matchers:
+      - alertname=~"DRAUpstreamDown|OCSDiameterPeersMissing"
+    equal: [cluster]
+
+  # A fast burn (page) already covers the slow burn (ticket) of the same SLO.
+  - source_matchers:
+      - severity="page"
+      - slo=~".+"
+    target_matchers:
+      - severity="ticket"
+      - slo=~".+"
+    equal: [cluster, namespace, job, slo]
+
+receivers:
+  - name: oncall-pager
+    webhook_configs:
+      - url: http://alert-receiver.invalid/hooks/page
+        send_resolved: true
+        max_alerts: 20
+        http_config:
+          follow_redirects: false
+
+  - name: ticket-queue
+    webhook_configs:
+      - url: http://alert-receiver.invalid/hooks/ticket
+        send_resolved: true
+        max_alerts: 50
+        http_config:
+          follow_redirects: false

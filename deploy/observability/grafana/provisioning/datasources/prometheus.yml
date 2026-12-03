@@ -1,0 +1,38 @@
+# Fixed UIDs: dashboards under deploy/helm/ocs/files/dashboards reference
+# {"type": "prometheus", "uid": "prometheus"}, which also matches the default datasource
+# UID of kube-prometheus-stack, so the same JSON works in compose and in Kubernetes.
+apiVersion: 1
+
+deleteDatasources:
+  - name: Prometheus
+    orgId: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    orgId: 1
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      # Must equal the scrape interval so $__rate_interval never drops below 4 samples.
+      timeInterval: 15s
+      prometheusType: Prometheus
+      prometheusVersion: 2.55.1
+      cacheLevel: Low
+      incrementalQuerying: true
+      manageAlerts: false
+
+  - name: Alertmanager
+    uid: alertmanager
+    type: alertmanager
+    access: proxy
+    orgId: 1
+    url: http://alertmanager:9093
+    editable: false
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false

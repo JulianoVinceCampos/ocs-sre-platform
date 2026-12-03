@@ -1,0 +1,25 @@
+# Patterns ignored when packaging the chart (helm package / helm install from a directory).
+# files/ is intentionally NOT ignored: prometheus-rules.yaml and dashboards/*.json are
+# embedded by templates through .Files.Get / .Files.Glob.
+.DS_Store
+.git/
+.gitignore
+.bzr/
+.bzrignore
+.hg/
+.hgignore
+.svn/
+*.swp
+*.bak
+*.tmp
+*.orig
+*~
+.project
+.idea/
+*.tmproj
+.vscode/
+# Local values with environment-specific or sensitive overrides
+values-*.local.yaml
+*.secret.yaml
+# Rendered output from `helm template` used during reviews
+rendered/

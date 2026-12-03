@@ -1,0 +1,71 @@
+version: 2
+
+updates:
+  # Runtime has no third-party dependencies; this tracks the optional extras
+  # (oracle) and the dev toolchain declared in pyproject.toml.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Sao_Paulo
+    open-pull-requests-limit: 5
+    labels: [dependencies, python]
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      python-dev-tooling:
+        patterns: ["pytest*", "ruff", "mypy", "bandit"]
+      python-runtime-extras:
+        patterns: ["*"]
+        exclude-patterns: ["pytest*", "ruff", "mypy", "bandit"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Sao_Paulo
+    open-pull-requests-limit: 5
+    labels: [dependencies, ci]
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # Base image of the Dockerfile (python:3.12.x-slim-bookworm).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Sao_Paulo
+    open-pull-requests-limit: 3
+    labels: [dependencies, docker]
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      base-images:
+        patterns: ["*"]
+
+  - package-ecosystem: terraform
+    directories:
+      - /deploy/terraform/envs/dev
+      - /deploy/terraform/envs/prod
+      - /deploy/terraform/modules/*
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Sao_Paulo
+    open-pull-requests-limit: 5
+    labels: [dependencies, terraform]
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      terraform-providers:
+        patterns: ["*"]

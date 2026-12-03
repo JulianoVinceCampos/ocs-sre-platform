@@ -1,0 +1,49 @@
+# Copy to terraform.tfvars (never committed) and replace every value. The IDs and CIDRs
+# below are documentation examples.
+
+region         = "sa-east-1"
+aws_account_id = "123456789012"
+owner          = "sre-charging"
+cost_center    = "CC-4410"
+
+vpc_cidr = "10.40.0.0/16"
+
+# Core network -> Direct Connect -> Transit Gateway -> internal NLB -> DRA (TCP 3868).
+transit_gateway_id = "tgw-0123456789abcdef0"
+diameter_client_cidrs = [
+  "10.100.0.0/20", # PGW/PCEF signalling (4G)
+  "10.100.32.0/22" # SMF signalling (5G NSA/SA via IWF)
+]
+
+cluster_version = "1.34"
+
+admin_role_arns = [
+  "arn:aws:iam::123456789012:role/sre-break-glass",
+  "arn:aws:iam::123456789012:role/ci-deployer"
+]
+enable_cluster_creator_admin_permissions = false
+
+flow_log_retention_days = 90
+
+system_node_group = {
+  instance_types = ["m6i.large"]
+  min_size       = 2
+  max_size       = 4
+  desired_size   = 2
+}
+
+charging_node_group = {
+  instance_types = ["c6i.xlarge"]
+  capacity_type  = "ON_DEMAND"
+  min_size       = 3
+  max_size       = 9
+  desired_size   = 3
+  taint          = true
+}
+
+cdr_glacier_ir_after_days = 90
+cdr_retention_days        = 1825
+cdr_object_lock_days      = 1825
+
+ocs_namespace       = "ocs"
+ocs_service_account = "ocs"

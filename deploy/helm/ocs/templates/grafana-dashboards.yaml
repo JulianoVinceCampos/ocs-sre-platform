@@ -1,0 +1,27 @@
+{{- if .Values.metrics.grafanaDashboards.enabled }}
+{{- $gd := .Values.metrics.grafanaDashboards }}
+{{- /*
+One ConfigMap per dashboard: keeps each object far below the 1 MiB ConfigMap limit and lets
+the Grafana sidecar (label grafana_dashboard: "1") reload dashboards individually.
+*/}}
+{{- range $path, $_ := .Files.Glob "files/dashboards/*.json" }}
+{{- $file := base $path }}
+{{- $slug := $file | trimSuffix ".json" | lower | replace "_" "-" | replace "." "-" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-dashboard-%s" (include "ocs.fullname" $) $slug | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $gd.namespace | default $.Release.Namespace }}
+  labels:
+    {{- include "ocs.labels" $ | nindent 4 }}
+    {{- toYaml $gd.labels | nindent 4 }}
+  {{- with $gd.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  {{ $file }}: |-
+    {{- $.Files.Get $path | nindent 4 }}
+{{- end }}
+{{- end }}

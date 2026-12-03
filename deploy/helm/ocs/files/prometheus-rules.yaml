@@ -1,0 +1,674 @@
+# OCS / DRA recording and alerting rules. Single source of truth:
+#   - Helm embeds this file verbatim in a PrometheusRule (spec.groups).
+#   - compose.yaml mounts it into Prometheus as a plain rule file.
+# Metric names, SLI definitions, alert names and runbooks follow
+# docs/architecture/interfaces.md (sections 3 and 9). Change them there first.
+#
+# Recording rule names follow level:metric:operations. Aggregation level is
+# (namespace, job): the SLO is a property of the service, not of a pod.
+#
+# SLIs (CCR, Gy/Ro):
+#   availability  bad = result_code =~ "3[0-9]{3}|5012|5031"; 4010/4012 are correct
+#                 business outcomes and count as good.            SLO 99.95 %  (budget 0.0005)
+#   latency       good = answered within 50 ms (le="0.05").       SLO 99 %     (budget 0.01)
+#   Window 30 days.
+#
+# Burn-rate alerting follows the multiwindow, multi-burn-rate scheme of the Google SRE
+# Workbook (chapter 5):
+#   page    14.4x over 1h and 5m    (2 % of the 30-day budget in 1 hour)
+#   page     6x   over 6h and 30m   (5 % of the budget in 6 hours)
+#   ticket   3x   over 1d and 2h    (10 % of the budget in 1 day)
+#   ticket   1x   over 3d and 6h    (10 % of the budget in 3 days)
+# The short window makes the alert reset quickly once the problem is fixed.
+#
+# Division guards: denominators are filtered with "> 0" so idle services produce no
+# sample (instead of NaN), and numerators that may not exist yet (no error ever seen)
+# fall back to "0 * <denominator>" so ratios read 0, not "no data".
+
+groups:
+  # -----------------------------------------------------------------------------------
+  # SLI recording rules, short windows
+  # -----------------------------------------------------------------------------------
+  - name: ocs-sli.rules
+    interval: 30s
+    rules:
+      # Request rates (dashboards, traffic guards and the 30-day window below).
+      - record: namespace_job_request_type:ocs_ccr_requests:rate5m
+        expr: |
+          sum by (namespace, job, request_type) (
+            rate(ocs_diameter_requests_total{command="CCR"}[5m])
+          )
+
+      - record: namespace_job:ocs_ccr_requests:rate5m
+        expr: |
+          sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[5m]))
+
+      - record: namespace_job:ocs_ccr_errors:rate5m
+        expr: |
+          sum by (namespace, job) (
+            rate(ocs_diameter_requests_total{command="CCR", result_code=~"3[0-9]{3}|5012|5031"}[5m])
+          )
+          or
+          0 * namespace_job:ocs_ccr_requests:rate5m
+
+      - record: namespace_job:ocs_ccr_latency_observed:rate5m
+        expr: |
+          sum by (namespace, job) (
+            rate(ocs_diameter_request_duration_seconds_count{command="CCR"}[5m])
+          )
+
+      - record: namespace_job:ocs_ccr_latency_fast:rate5m
+        expr: |
+          sum by (namespace, job) (
+            rate(ocs_diameter_request_duration_seconds_bucket{command="CCR", le="0.05"}[5m])
+          )
+
+      # Availability: ratio of bad CCR answers.
+      - record: namespace_job:ocs_ccr_errors:ratio_rate5m
+        expr: |
+          namespace_job:ocs_ccr_errors:rate5m
+          /
+          (namespace_job:ocs_ccr_requests:rate5m > 0)
+
+      - record: namespace_job:ocs_ccr_errors:ratio_rate30m
+        expr: |
+          (
+            sum by (namespace, job) (
+              rate(ocs_diameter_requests_total{command="CCR", result_code=~"3[0-9]{3}|5012|5031"}[30m])
+            )
+            or
+            0 * sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[30m]))
+          )
+          /
+          (sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[30m])) > 0)
+
+      - record: namespace_job:ocs_ccr_errors:ratio_rate1h
+        expr: |
+          (
+            sum by (namespace, job) (
+              rate(ocs_diameter_requests_total{command="CCR", result_code=~"3[0-9]{3}|5012|5031"}[1h])
+            )
+            or
+            0 * sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[1h]))
+          )
+          /
+          (sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[1h])) > 0)
+
+      - record: namespace_job:ocs_ccr_errors:ratio_rate2h
+        expr: |
+          (
+            sum by (namespace, job) (
+              rate(ocs_diameter_requests_total{command="CCR", result_code=~"3[0-9]{3}|5012|5031"}[2h])
+            )
+            or
+            0 * sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[2h]))
+          )
+          /
+          (sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[2h])) > 0)
+
+      - record: namespace_job:ocs_ccr_errors:ratio_rate6h
+        expr: |
+          (
+            sum by (namespace, job) (
+              rate(ocs_diameter_requests_total{command="CCR", result_code=~"3[0-9]{3}|5012|5031"}[6h])
+            )
+            or
+            0 * sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[6h]))
+          )
+          /
+          (sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[6h])) > 0)
+
+      # Latency: ratio of CCRs slower than 50 ms. The SLI itself (good ratio) is 1 - this.
+      - record: namespace_job:ocs_ccr_latency_slow:ratio_rate5m
+        expr: |
+          1 - (
+            namespace_job:ocs_ccr_latency_fast:rate5m
+            /
+            (namespace_job:ocs_ccr_latency_observed:rate5m > 0)
+          )
+
+      - record: namespace_job:ocs_ccr_latency_slow:ratio_rate30m
+        expr: |
+          1 - (
+            sum by (namespace, job) (
+              rate(ocs_diameter_request_duration_seconds_bucket{command="CCR", le="0.05"}[30m])
+            )
+            /
+            (sum by (namespace, job) (rate(ocs_diameter_request_duration_seconds_count{command="CCR"}[30m])) > 0)
+          )
+
+      - record: namespace_job:ocs_ccr_latency_slow:ratio_rate1h
+        expr: |
+          1 - (
+            sum by (namespace, job) (
+              rate(ocs_diameter_request_duration_seconds_bucket{command="CCR", le="0.05"}[1h])
+            )
+            /
+            (sum by (namespace, job) (rate(ocs_diameter_request_duration_seconds_count{command="CCR"}[1h])) > 0)
+          )
+
+      - record: namespace_job:ocs_ccr_latency_slow:ratio_rate2h
+        expr: |
+          1 - (
+            sum by (namespace, job) (
+              rate(ocs_diameter_request_duration_seconds_bucket{command="CCR", le="0.05"}[2h])
+            )
+            /
+            (sum by (namespace, job) (rate(ocs_diameter_request_duration_seconds_count{command="CCR"}[2h])) > 0)
+          )
+
+      - record: namespace_job:ocs_ccr_latency_slow:ratio_rate6h
+        expr: |
+          1 - (
+            sum by (namespace, job) (
+              rate(ocs_diameter_request_duration_seconds_bucket{command="CCR", le="0.05"}[6h])
+            )
+            /
+            (sum by (namespace, job) (rate(ocs_diameter_request_duration_seconds_count{command="CCR"}[6h])) > 0)
+          )
+
+      # Per-instance p99: a single degraded pod can hide inside a healthy job-level SLI.
+      - record: namespace_job_instance:ocs_ccr_duration_seconds:p99_rate5m
+        expr: |
+          histogram_quantile(0.99,
+            sum by (namespace, job, instance, le) (
+              rate(ocs_diameter_request_duration_seconds_bucket{command="CCR"}[5m])
+            )
+          )
+
+  # -----------------------------------------------------------------------------------
+  # SLI recording rules, long windows. Evaluated less often: rate() over days of raw
+  # samples is the most expensive query in this file and changes slowly anyway.
+  # -----------------------------------------------------------------------------------
+  - name: ocs-sli-long.rules
+    interval: 2m
+    rules:
+      - record: namespace_job:ocs_ccr_errors:ratio_rate1d
+        expr: |
+          (
+            sum by (namespace, job) (
+              rate(ocs_diameter_requests_total{command="CCR", result_code=~"3[0-9]{3}|5012|5031"}[1d])
+            )
+            or
+            0 * sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[1d]))
+          )
+          /
+          (sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[1d])) > 0)
+
+      - record: namespace_job:ocs_ccr_errors:ratio_rate3d
+        expr: |
+          (
+            sum by (namespace, job) (
+              rate(ocs_diameter_requests_total{command="CCR", result_code=~"3[0-9]{3}|5012|5031"}[3d])
+            )
+            or
+            0 * sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[3d]))
+          )
+          /
+          (sum by (namespace, job) (rate(ocs_diameter_requests_total{command="CCR"}[3d])) > 0)
+
+      - record: namespace_job:ocs_ccr_latency_slow:ratio_rate1d
+        expr: |
+          1 - (
+            sum by (namespace, job) (
+              rate(ocs_diameter_request_duration_seconds_bucket{command="CCR", le="0.05"}[1d])
+            )
+            /
+            (sum by (namespace, job) (rate(ocs_diameter_request_duration_seconds_count{command="CCR"}[1d])) > 0)
+          )
+
+      - record: namespace_job:ocs_ccr_latency_slow:ratio_rate3d
+        expr: |
+          1 - (
+            sum by (namespace, job) (
+              rate(ocs_diameter_request_duration_seconds_bucket{command="CCR", le="0.05"}[3d])
+            )
+            /
+            (sum by (namespace, job) (rate(ocs_diameter_request_duration_seconds_count{command="CCR"}[3d])) > 0)
+          )
+
+  # -----------------------------------------------------------------------------------
+  # 30-day SLO window and error budget. Derived from the recorded 5m rates
+  # (traffic-weighted: numerator and denominator are summed over the same samples),
+  # which is far cheaper than rate(...[30d]) over every raw counter series.
+  # -----------------------------------------------------------------------------------
+  - name: ocs-slo-budget.rules
+    interval: 5m
+    rules:
+      - record: namespace_job:ocs_ccr_errors:ratio_rate30d
+        expr: |
+          sum_over_time(namespace_job:ocs_ccr_errors:rate5m[30d])
+          /
+          (sum_over_time(namespace_job:ocs_ccr_requests:rate5m[30d]) > 0)
+
+      - record: namespace_job:ocs_ccr_latency_slow:ratio_rate30d
+        expr: |
+          1 - (
+            sum_over_time(namespace_job:ocs_ccr_latency_fast:rate5m[30d])
+            /
+            (sum_over_time(namespace_job:ocs_ccr_latency_observed:rate5m[30d]) > 0)
+          )
+
+      # 1 = untouched budget, 0 = exhausted, < 0 = SLO violated in the window.
+      - record: namespace_job:ocs_slo_availability:error_budget_remaining
+        expr: 1 - namespace_job:ocs_ccr_errors:ratio_rate30d / 0.0005
+
+      - record: namespace_job:ocs_slo_latency:error_budget_remaining
+        expr: 1 - namespace_job:ocs_ccr_latency_slow:ratio_rate30d / 0.01
+
+  # -----------------------------------------------------------------------------------
+  # SLO burn-rate alerts
+  # -----------------------------------------------------------------------------------
+  - name: ocs-slo.alerts
+    rules:
+      - alert: OCSAvailabilityBudgetBurnFast
+        expr: |
+          (
+            namespace_job:ocs_ccr_errors:ratio_rate1h > (14.4 * 0.0005)
+            and
+            namespace_job:ocs_ccr_errors:ratio_rate5m > (14.4 * 0.0005)
+          )
+          or
+          (
+            namespace_job:ocs_ccr_errors:ratio_rate6h > (6 * 0.0005)
+            and
+            namespace_job:ocs_ccr_errors:ratio_rate30m > (6 * 0.0005)
+          )
+        for: 2m
+        labels:
+          severity: page
+          slo: availability
+        annotations:
+          summary: "CCR availability error budget burning fast on {{ $labels.job }}"
+          description: >-
+            {{ $value | humanizePercentage }} of CCRs on {{ $labels.job }} were answered with a
+            failure result code (3xxx, 5012, 5031) over the long window (1h at >= 14.4x or 6h at
+            >= 6x the 0.05 % budget). At this pace the 30-day error budget is exhausted in 2 to 5
+            days. PCEF/SMF apply Credit-Control-Failure-Handling: sessions are either terminated
+            or continue without charging.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-slo-burn.md
+
+      - alert: OCSAvailabilityBudgetBurnSlow
+        expr: |
+          (
+            namespace_job:ocs_ccr_errors:ratio_rate1d > (3 * 0.0005)
+            and
+            namespace_job:ocs_ccr_errors:ratio_rate2h > (3 * 0.0005)
+          )
+          or
+          (
+            namespace_job:ocs_ccr_errors:ratio_rate3d > (1 * 0.0005)
+            and
+            namespace_job:ocs_ccr_errors:ratio_rate6h > (1 * 0.0005)
+          )
+        for: 15m
+        labels:
+          severity: ticket
+          slo: availability
+        annotations:
+          summary: "CCR availability error budget burning steadily on {{ $labels.job }}"
+          description: >-
+            {{ $value | humanizePercentage }} of CCRs on {{ $labels.job }} failed over the long
+            window (1d at >= 3x or 3d at >= 1x the 0.05 % budget). Not urgent, but left alone it
+            consumes the 30-day budget; prioritise the top failing result code and request type.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-slo-burn.md
+
+      - alert: OCSLatencyBudgetBurnFast
+        expr: |
+          (
+            namespace_job:ocs_ccr_latency_slow:ratio_rate1h > (14.4 * 0.01)
+            and
+            namespace_job:ocs_ccr_latency_slow:ratio_rate5m > (14.4 * 0.01)
+          )
+          or
+          (
+            namespace_job:ocs_ccr_latency_slow:ratio_rate6h > (6 * 0.01)
+            and
+            namespace_job:ocs_ccr_latency_slow:ratio_rate30m > (6 * 0.01)
+          )
+        for: 2m
+        labels:
+          severity: page
+          slo: latency
+        annotations:
+          summary: "CCR latency error budget burning fast on {{ $labels.job }}"
+          description: >-
+            {{ $value | humanizePercentage }} of CCRs on {{ $labels.job }} took longer than 50 ms
+            over the long window (1h at >= 14.4x or 6h at >= 6x the 1 % budget). Slow answers
+            approach the client Tx timer; beyond it the PCEF/SMF treats the OCS as unavailable
+            and fails over or applies Credit-Control-Failure-Handling.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-high-latency.md
+
+      - alert: OCSLatencyBudgetBurnSlow
+        expr: |
+          (
+            namespace_job:ocs_ccr_latency_slow:ratio_rate1d > (3 * 0.01)
+            and
+            namespace_job:ocs_ccr_latency_slow:ratio_rate2h > (3 * 0.01)
+          )
+          or
+          (
+            namespace_job:ocs_ccr_latency_slow:ratio_rate3d > (1 * 0.01)
+            and
+            namespace_job:ocs_ccr_latency_slow:ratio_rate6h > (1 * 0.01)
+          )
+        for: 15m
+        labels:
+          severity: ticket
+          slo: latency
+        annotations:
+          summary: "CCR latency error budget burning steadily on {{ $labels.job }}"
+          description: >-
+            {{ $value | humanizePercentage }} of CCRs on {{ $labels.job }} took longer than 50 ms
+            over the long window (1d at >= 3x or 3d at >= 1x the 1 % budget). Typical causes are
+            store latency (Oracle commit/log file sync, row lock contention on hot subscribers)
+            and CPU saturation; compare with the previous release.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-high-latency.md
+
+  # -----------------------------------------------------------------------------------
+  # Operational alerts: OCS
+  # -----------------------------------------------------------------------------------
+  - name: ocs-operational.alerts
+    rules:
+      - alert: OCSHighLatencyP99
+        expr: |
+          namespace_job_instance:ocs_ccr_duration_seconds:p99_rate5m > 0.1
+          and on (namespace, job, instance)
+          sum by (namespace, job, instance) (
+            rate(ocs_diameter_request_duration_seconds_count{command="CCR"}[5m])
+          ) > 1
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "CCR p99 latency above 100 ms on {{ $labels.instance }}"
+          description: >-
+            p99 CCR processing time on {{ $labels.instance }} ({{ $labels.job }}) has been
+            {{ $value | humanizeDuration }} for 15 minutes (SLI threshold 50 ms). This is a
+            per-instance view: one pod can degrade (GC pauses, CPU throttling, a slow store
+            connection) while the job-level SLO still looks healthy. Ignored below 1 CCR/s.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-high-latency.md
+
+      - alert: OCSNotReady
+        # ocs_ready == 0: the process is up but refuses traffic (store unreachable,
+        # draining). up == 0 joined with the last known ocs_build_info: the target is
+        # still discovered but its admin endpoint no longer answers. The join keeps this
+        # rule independent of how the job label is named in each environment.
+        expr: |
+          max by (namespace, job, instance) (ocs_ready) == 0
+          or
+          (
+            up == 0
+            and on (namespace, job, instance)
+            max by (namespace, job, instance) (last_over_time(ocs_build_info[1h]))
+          )
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "OCS instance {{ $labels.instance }} not ready"
+          description: >-
+            {{ $labels.instance }} ({{ $labels.job }}) has been not ready or unreachable on its
+            admin port for 5 minutes. The DRA stops routing to it, so capacity is reduced; check
+            the store connection, the drain state and restarts before it becomes an SLO burn.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-slo-burn.md
+
+      - alert: OCSDiameterPeersMissing
+        # Ready OCS instances exist, yet none of them has a Diameter peer: the charging
+        # path is cut between clients/DRA and the OCS (DRA down, NetworkPolicy, firewall).
+        expr: |
+          sum by (namespace, job) (ocs_diameter_peers_connected) == 0
+          and on (namespace, job)
+          sum by (namespace, job) (ocs_ready) > 0
+        for: 3m
+        labels:
+          severity: page
+        annotations:
+          summary: "No Diameter peer connected to any OCS instance of {{ $labels.job }}"
+          description: >-
+            All ready OCS instances of {{ $labels.job }} report zero connected Diameter peers for
+            3 minutes: no CCR can reach the charging system. Online sessions run on
+            Credit-Control-Failure-Handling (free usage or terminated sessions) until peers
+            return. Inhibited while DRANoUpstreamAvailable fires.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
+
+      - alert: OCSReservationExpirySpike
+        # Reservations should end committed or released by CCR-U/CCR-T. Expiry means the
+        # client never came back within Validity-Time; the reserved balance stays blocked
+        # until abmf_pkg.expire_reservations returns it.
+        expr: |
+          (
+            sum by (namespace, job) (rate(ocs_reservations_expired_total[15m]))
+            /
+            (
+              sum by (namespace, job) (
+                rate(ocs_diameter_requests_total{command="CCR", request_type="INITIAL"}[15m])
+              ) > 0
+            )
+          ) > 0.05
+          or
+          (
+            sum by (namespace, job) (rate(ocs_reservations_expired_total[15m])) > 0.1
+            unless on (namespace, job)
+            sum by (namespace, job) (
+              rate(ocs_diameter_requests_total{command="CCR", request_type="INITIAL"}[15m])
+            ) > 0
+          )
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Reservations expiring instead of being committed on {{ $labels.job }}"
+          description: >-
+            Expired reservations on {{ $labels.job }} are at {{ $value | humanize }} (ratio to
+            new sessions, or expirations per second when no session is being created). CCR-U/T
+            are not arriving within Validity-Time: PGW/SMF restarts, DRA timeouts or lost
+            answers. Subscribers see blocked balance until the expiry job releases it.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/reservation-leak.md
+
+      - alert: OCSCDRPipelineStalled
+        # Sessions are active and closing (CCR-T/EVENT answered 2001) but no CDR was
+        # written. "or 0 * ..." keeps instances that never wrote a CDR in the evaluation.
+        expr: |
+          (
+            sum by (namespace, job, instance) (increase(ocs_cdr_records_total[15m]))
+            or
+            0 * sum by (namespace, job, instance) (ocs_active_sessions)
+          ) == 0
+          and on (namespace, job, instance)
+          sum by (namespace, job, instance) (ocs_active_sessions) > 0
+          and on (namespace, job, instance)
+          sum by (namespace, job, instance) (
+            increase(
+              ocs_diameter_requests_total{command="CCR", request_type=~"TERMINATION|EVENT", result_code="2001"}[15m]
+            )
+          ) > 0
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "CDR pipeline stalled on {{ $labels.instance }}"
+          description: >-
+            {{ $labels.instance }} answered CCR-T/CCR-EVENT with 2001 during the last 15 minutes
+            while sessions are active, but wrote no CDR. Usage is being charged without a
+            billing record (revenue assurance gap, billing disputes). Check the CDR volume (full
+            or read-only) and writer errors (event=ccr.failed with OSError in the logs).
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/cdr-pipeline-stalled.md
+
+  # -----------------------------------------------------------------------------------
+  # Edge SLI at the DRA. The OCS SLI above only sees requests that reached an OCS; the
+  # DRA's own failures never do: 3002 when the pinned OCS is gone or no OCS is available,
+  # routing loops (3005) and client-visible timeouts. They burn the same 99.95 % budget
+  # from the client's view.
+  # dra_requests_total{result}: routed | loop | no_upstream | timeout | error.
+  # -----------------------------------------------------------------------------------
+  - name: dra-sli.rules
+    interval: 30s
+    rules:
+      - record: namespace_job:dra_requests:rate5m
+        expr: sum by (namespace, job) (rate(dra_requests_total[5m]))
+
+      - record: namespace_job:dra_requests_failed:ratio_rate5m
+        expr: |
+          (
+            sum by (namespace, job) (rate(dra_requests_total{result=~"no_upstream|loop|timeout|error"}[5m]))
+            or
+            0 * namespace_job:dra_requests:rate5m
+          )
+          /
+          (namespace_job:dra_requests:rate5m > 0)
+
+      - record: namespace_job:dra_requests_failed:ratio_rate1h
+        expr: |
+          (
+            sum by (namespace, job) (rate(dra_requests_total{result=~"no_upstream|loop|timeout|error"}[1h]))
+            or
+            0 * sum by (namespace, job) (rate(dra_requests_total[1h]))
+          )
+          /
+          (sum by (namespace, job) (rate(dra_requests_total[1h])) > 0)
+
+  # -----------------------------------------------------------------------------------
+  # Operational alerts: DRA
+  # -----------------------------------------------------------------------------------
+  - name: dra.alerts
+    rules:
+      - alert: DRAEdgeAvailabilityBurnFast
+        expr: |
+          namespace_job:dra_requests_failed:ratio_rate1h > (14.4 * 0.0005)
+          and
+          namespace_job:dra_requests_failed:ratio_rate5m > (14.4 * 0.0005)
+        for: 2m
+        labels:
+          severity: page
+          slo: availability
+        annotations:
+          summary: "Clients of {{ $labels.job }} get DRA-generated failures"
+          description: >-
+            {{ $value | humanizePercentage }} of the requests entering {{ $labels.job }} over the
+            last hour failed inside the DRA (3002 with the pinned OCS gone or no OCS available,
+            or an upstream timeout), 14.4x the 0.05 % budget. These failures never reach an OCS,
+            so the OCS burn-rate alerts stay silent: check upstream health and recent pod churn.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
+
+      - alert: DRAUpstreamDown
+        expr: |
+          max by (namespace, job, instance, upstream) (dra_upstream_up) == 0
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "DRA {{ $labels.instance }} lost upstream {{ $labels.upstream }}"
+          description: >-
+            {{ $labels.instance }} has marked OCS peer {{ $labels.upstream }} down for 5 minutes
+            (transport closed or Device-Watchdog unanswered, RFC 3539). Sessions pinned to it
+            fail over to the remaining upstreams; redundancy is reduced until it returns. If only
+            one DRA sees it down, suspect the network path rather than the OCS.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
+
+      - alert: DRANoUpstreamAvailable
+        # All upstreams down, or none discovered at all (empty DRA_UPSTREAM_DNS answer):
+        # dra_client_connections is always exported and anchors the second case.
+        expr: |
+          max by (namespace, job, instance) (dra_upstream_up) == 0
+          or
+          (
+            max by (namespace, job, instance) (dra_client_connections)
+            unless on (namespace, job, instance)
+            dra_upstream_up
+          )
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "DRA {{ $labels.instance }} has no OCS upstream available"
+          description: >-
+            {{ $labels.instance }} has no usable OCS upstream: every CCR it receives is answered
+            with DIAMETER_UNABLE_TO_DELIVER (3002) or times out at the client. Online charging is
+            down for every client attached to this DRA.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
+
+  # -----------------------------------------------------------------------------------
+  # Business alerts (revenue assurance). Thresholds are lab defaults; tune them per
+  # market against at least four weeks of history.
+  # -----------------------------------------------------------------------------------
+  - name: ocs-business.rules
+    interval: 1m
+    rules:
+      - record: namespace_job:ocs_quota_credit_limit_reached:ratio_rate15m
+        expr: |
+          sum by (namespace, job) (rate(ocs_quota_outcomes_total{outcome="credit_limit_reached"}[15m]))
+          /
+          (sum by (namespace, job) (rate(ocs_quota_outcomes_total[15m])) > 0)
+
+  - name: ocs-business.alerts
+    rules:
+      - alert: OCSRevenueDrop
+        # Same time last week as the baseline (weekly seasonality). No baseline during the
+        # first week of data means no alert, by design. "or 0 * ..." makes a complete stop
+        # of charging (current series absent) evaluate as 0 % of the baseline.
+        expr: |
+          (
+            (
+              sum by (namespace, job) (rate(ocs_charged_amount_micros_total[30m]))
+              or
+              0 * sum by (namespace, job) (rate(ocs_charged_amount_micros_total[30m] offset 1w))
+            )
+            /
+            (sum by (namespace, job) (rate(ocs_charged_amount_micros_total[30m] offset 1w)) > 0)
+          ) < 0.5
+        for: 15m
+        labels:
+          severity: page
+        annotations:
+          summary: "Charged amount on {{ $labels.job }} below 50 % of last week"
+          description: >-
+            The charged amount rate on {{ $labels.job }} is {{ $value | humanizePercentage }} of
+            the same 30-minute window one week ago. Revenue is leaking now: rating returning zero,
+            zero-rating misapplied, traffic bypassing the OCS (CCFH=CONTINUE) or a tariff
+            deployment. Holidays and commercial campaigns shift the baseline: silence with a
+            reason, do not raise the threshold.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/revenue-anomaly.md
+
+      - alert: OCSCreditLimitSpike
+        # Above 10 % of quota decisions and at least twice the share of the same time last
+        # week (or no baseline yet).
+        expr: |
+          namespace_job:ocs_quota_credit_limit_reached:ratio_rate15m > 0.10
+          and
+          (
+            namespace_job:ocs_quota_credit_limit_reached:ratio_rate15m
+              > 2 * (namespace_job:ocs_quota_credit_limit_reached:ratio_rate15m offset 1w)
+            or
+            namespace_job:ocs_quota_credit_limit_reached:ratio_rate15m
+              unless (namespace_job:ocs_quota_credit_limit_reached:ratio_rate15m offset 1w)
+          )
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Spike of credit-limit-reached (4012) outcomes on {{ $labels.job }}"
+          description: >-
+            {{ $value | humanizePercentage }} of quota decisions on {{ $labels.job }} end in
+            DIAMETER_CREDIT_LIMIT_REACHED, at least twice the usual share. Subscribers with balance
+            may be denied: wrong tariff or bucket priority after a deployment, expired bundles,
+            top-up channel outage or rating group mapping errors.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/revenue-anomaly.md
+
+      - alert: OCSOverusageLeakage
+        expr: |
+          sum by (namespace, job, service) (rate(ocs_overusage_units_total[30m]))
+          /
+          (sum by (namespace, job, service) (rate(ocs_units_consumed_total[30m])) > 0)
+          > 0.01
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Unbilled overusage above 1 % for {{ $labels.service }} on {{ $labels.job }}"
+          description: >-
+            {{ $value | humanizePercentage }} of {{ $labels.service }} usage on {{ $labels.job }}
+            is reported above the granted quota with no balance left to charge it. Usual causes:
+            granted units too large for the remaining balance, Validity-Time or quota holding
+            time too long, or a PCEF/SMF ignoring Final-Unit-Indication.
+          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/revenue-anomaly.md

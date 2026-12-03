@@ -1,0 +1,213 @@
+{{- include "ocs.validateValues" . }}
+{{- $ocs := .Values.ocs }}
+# OCS as a StatefulSet: the pod name is the hostname, and the hostname is the Diameter
+# Origin-Host (ocs-0.<realm>). A stable identity keeps the DRA rendezvous hash and the
+# Destination-Host cached by PGW/SMF valid across restarts, and gives each pod its own
+# volume for CDRs and ledger.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "ocs.ocsName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "ocs") | nindent 4 }}
+spec:
+  serviceName: {{ include "ocs.headlessName" . }}
+  {{- if not $ocs.autoscaling.enabled }}
+  replicas: {{ $ocs.replicaCount }}
+  {{- end }}
+  podManagementPolicy: {{ $ocs.podManagementPolicy }}
+  updateStrategy:
+    {{- toYaml $ocs.updateStrategy | nindent 4 }}
+  minReadySeconds: {{ $ocs.minReadySeconds }}
+  revisionHistoryLimit: 5
+  {{- if $ocs.persistence.enabled }}
+  persistentVolumeClaimRetentionPolicy:
+    {{- toYaml $ocs.persistence.retentionPolicy | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "ocs") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ocs.componentLabels" (dict "ctx" . "component" "ocs") | nindent 8 }}
+        {{- with $ocs.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        kubectl.kubernetes.io/default-container: ocs
+        {{- if $ocs.tariffsOverride }}
+        checksum/tariffs: {{ $ocs.tariffsOverride | sha256sum }}
+        {{- end }}
+        {{- with $ocs.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "ocs.serviceAccountName" . }}
+      # No Kubernetes API access is needed. IRSA (CDR archive) still works: the EKS pod
+      # identity webhook injects its own projected token volume.
+      automountServiceAccountToken: false
+      # Without this every Service of the namespace becomes an env var in the pod, and a
+      # Service named "ocs-*" would inject OCS_*_PORT variables into the OCS_ namespace.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $ocs.terminationGracePeriodSeconds }}
+      {{- with $ocs.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with $ocs.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- include "ocs.topologySpread" (dict "ctx" $ "component" "ocs" "constraints" .) | trim | nindent 8 }}
+      {{- end }}
+      {{- with $ocs.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $ocs.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $ocs.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: ocs
+          image: {{ include "ocs.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["ocs-server"]
+          ports:
+            - name: diameter
+              containerPort: {{ $ocs.ports.diameter }}
+              protocol: TCP
+            - name: nchf
+              containerPort: {{ $ocs.ports.nchf }}
+              protocol: TCP
+            - name: admin
+              containerPort: {{ $ocs.ports.admin }}
+              protocol: TCP
+          env:
+            # OCS_ORIGIN_HOST is deliberately not set: it derives from the hostname, which
+            # in a StatefulSet is the stable pod name (ocs-0 -> ocs-0.<realm>).
+            - name: OCS_ORIGIN_REALM
+              value: {{ .Values.realm | quote }}
+            - name: OCS_DIAMETER_LISTEN
+              value: {{ printf "0.0.0.0:%d" (int $ocs.ports.diameter) | quote }}
+            - name: OCS_HTTP_LISTEN
+              value: {{ printf "0.0.0.0:%d" (int $ocs.ports.nchf) | quote }}
+            - name: OCS_ADMIN_LISTEN
+              value: {{ printf "0.0.0.0:%d" (int $ocs.ports.admin) | quote }}
+            - name: OCS_STORE
+              value: {{ $ocs.store | quote }}
+            - name: OCS_DATA_DIR
+              value: /app/var
+            - name: OCS_VALIDITY_TIME
+              value: {{ $ocs.validityTime | int | quote }}
+            - name: OCS_DRAIN_SECONDS
+              value: {{ $ocs.drainSeconds | int | quote }}
+            - name: OCS_WATCHDOG_INTERVAL
+              value: {{ $ocs.watchdogInterval | int | quote }}
+            - name: OCS_LOG_LEVEL
+              value: {{ $ocs.logLevel | quote }}
+            {{- if eq $ocs.store "memory" }}
+            - name: OCS_SEED_SUBSCRIBERS
+              value: {{ $ocs.seedSubscribers | int | quote }}
+            {{- end }}
+            {{- if $ocs.tariffsOverride }}
+            - name: OCS_TARIFF_FILE
+              value: /etc/ocs/tariffs.toml
+            {{- end }}
+            {{- if eq $ocs.store "oracle" }}
+            - name: OCS_ORACLE_DSN
+              value: {{ $ocs.oracle.dsn | quote }}
+            - name: OCS_ORACLE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $ocs.oracle.existingSecret }}
+                  key: {{ $ocs.oracle.usernameKey }}
+            - name: OCS_ORACLE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $ocs.oracle.existingSecret }}
+                  key: {{ $ocs.oracle.passwordKey }}
+            {{- end }}
+            {{- with $ocs.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            {{- toYaml $ocs.probes.startup | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            {{- toYaml $ocs.probes.readiness | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            {{- toYaml $ocs.probes.liveness | nindent 12 }}
+          lifecycle:
+            preStop:
+              # Delays SIGTERM while the EndpointSlice/DNS removal propagates; the pod keeps
+              # answering CCR-U/T of its open sessions. SIGTERM then triggers DPR + drain.
+              exec:
+                command: ["sleep", "{{ $ocs.preStopSleepSeconds | int }}"]
+          resources:
+            {{- toYaml $ocs.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /app/var
+            - name: tmp
+              mountPath: /tmp
+            {{- if $ocs.tariffsOverride }}
+            - name: tariffs
+              mountPath: /etc/ocs
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ $ocs.tmpSizeLimit }}
+        {{- if not $ocs.persistence.enabled }}
+        - name: data
+          emptyDir:
+            sizeLimit: {{ $ocs.persistence.emptyDirSizeLimit }}
+        {{- end }}
+        {{- if $ocs.tariffsOverride }}
+        - name: tariffs
+          configMap:
+            name: {{ include "ocs.tariffsName" . }}
+        {{- end }}
+  {{- if $ocs.persistence.enabled }}
+  # Immutable after creation: resizing needs volume expansion on the PVCs plus
+  # `kubectl delete statefulset <name> --cascade=orphan` before the upgrade.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "ocs") | nindent 10 }}
+      spec:
+        accessModes:
+          {{- toYaml $ocs.persistence.accessModes | nindent 10 }}
+        {{- with $ocs.persistence.storageClassName }}
+        {{- if eq . "-" }}
+        storageClassName: ""
+        {{- else }}
+        storageClassName: {{ . }}
+        {{- end }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $ocs.persistence.size }}
+  {{- end }}

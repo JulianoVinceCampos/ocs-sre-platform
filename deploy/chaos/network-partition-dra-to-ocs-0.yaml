@@ -1,0 +1,40 @@
+# Experiment 3: partition between every DRA pod and ocs-0 only, for 3 minutes.
+#
+# This is a grey failure: ocs-0 stays Running and Ready (the kubelet probes come from the
+# node, not from the DRA), so Kubernetes keeps publishing it in the headless Service DNS.
+# Only the Diameter layer can notice.
+#
+# Hypothesis: within about 2 x DRA_WATCHDOG_INTERVAL (12 s) the DRAs mark ocs-0 down from
+# unanswered DWRs (in-flight requests fail earlier on DRA_REQUEST_TIMEOUT=2 s), count a
+# failover, keep it out of the ring although DNS still returns it, route new sessions to
+# ocs-1/ocs-2, and answer 3002 to CCR-U/T whose Destination-Host is ocs-0. After the
+# partition heals the DRAs reconnect (CER/CEA) without intervention. Reservations of the
+# sessions stranded on ocs-0 are released by Validity-Time expiry (600 s), not leaked.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: dra-to-ocs-0-partition
+  namespace: ocs
+  labels:
+    app.kubernetes.io/part-of: ocs-sre-platform
+    chaos.ocs-sre-platform/experiment: network-partition
+spec:
+  action: partition
+  mode: all
+  selector:
+    namespaces:
+      - ocs
+    labelSelectors:
+      app.kubernetes.io/instance: ocs
+      app.kubernetes.io/component: dra
+  # Packets leaving the DRA towards ocs-0 are dropped (silently: the DRA sees timeouts, not
+  # resets), which also starves ocs-0 of DWRs and of the ACKs of its answers.
+  direction: to
+  target:
+    mode: all
+    selector:
+      namespaces:
+        - ocs
+      labelSelectors:
+        statefulset.kubernetes.io/pod-name: ocs-0
+  duration: "3m"

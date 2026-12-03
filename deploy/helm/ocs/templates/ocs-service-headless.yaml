@@ -1,0 +1,38 @@
+# Headless Service: governs the StatefulSet pod DNS records and is the discovery source of
+# the DRA (DRA_UPSTREAM_DNS). Resolving it returns one A record per Ready OCS pod, and the
+# DRA opens one long-lived Diameter connection to each of them.
+#
+# A ClusterIP would be wrong here: kube-proxy balances per TCP connection, not per Diameter
+# message, so the DRA would get a single connection pinned to an arbitrary pod, could not
+# address a specific Origin-Host (Destination-Host routing) and could not watchdog each
+# OCS individually.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ocs.headlessName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ocs.componentLabels" (dict "ctx" . "component" "ocs") | nindent 4 }}
+spec:
+  clusterIP: None
+  # Only Ready pods are published: a draining pod (readyz 503) leaves the DRA ring at the
+  # next discovery instead of receiving new sessions.
+  publishNotReadyAddresses: false
+  selector:
+    {{- include "ocs.componentSelectorLabels" (dict "ctx" . "component" "ocs") | nindent 4 }}
+  ports:
+    - name: diameter
+      port: {{ .Values.ocs.ports.diameter }}
+      targetPort: diameter
+      protocol: TCP
+      appProtocol: diameter
+    - name: nchf
+      port: {{ .Values.ocs.ports.nchf }}
+      targetPort: nchf
+      protocol: TCP
+      appProtocol: http
+    - name: admin
+      port: {{ .Values.ocs.ports.admin }}
+      targetPort: admin
+      protocol: TCP
+      appProtocol: http

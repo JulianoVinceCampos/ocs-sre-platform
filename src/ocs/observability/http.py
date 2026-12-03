@@ -1,0 +1,173 @@
+"""Small asyncio HTTP/1.1 server for the admin endpoints and the Nchf API.
+
+Bounded on purpose: header and body size limits, idle timeout on keep-alive connections.
+Production 5G SBI uses HTTP/2 over TLS (with OAuth2 from the NRF); see docs/adr/0006.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+log = logging.getLogger("ocs.http")
+
+MAX_HEADER = 16 * 1024
+MAX_BODY = 1024 * 1024
+IDLE_TIMEOUT = 15.0
+
+REASONS = {
+    200: "OK",
+    201: "Created",
+    204: "No Content",
+    400: "Bad Request",
+    403: "Forbidden",
+    404: "Not Found",
+    405: "Method Not Allowed",
+    411: "Length Required",
+    413: "Payload Too Large",
+    500: "Internal Server Error",
+    503: "Service Unavailable",
+}
+
+
+@dataclass(slots=True)
+class Request:
+    method: str
+    path: str
+    query: dict[str, list[str]]
+    headers: dict[str, str]
+    body: bytes
+    params: dict[str, str] = field(default_factory=dict)
+
+    def json(self) -> Any:
+        return json.loads(self.body or b"{}")
+
+
+@dataclass(slots=True)
+class Response:
+    status: int = 200
+    body: bytes = b""
+    content_type: str = "text/plain; charset=utf-8"
+    headers: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def json(cls, payload: Any, status: int = 200, headers: dict[str, str] | None = None) -> Response:
+        return cls(status, json.dumps(payload).encode(), "application/json", headers or {})
+
+    @classmethod
+    def problem(cls, status: int, title: str, cause: str, detail: str = "") -> Response:
+        """RFC 7807 ProblemDetails, as 3GPP SBI APIs use (TS 29.571)."""
+        body = {"title": title, "status": status, "cause": cause}
+        if detail:
+            body["detail"] = detail
+        return cls(status, json.dumps(body).encode(), "application/problem+json")
+
+
+Handler = Callable[[Request], Awaitable[Response]]
+
+
+class HttpServer:
+    def __init__(self) -> None:
+        self._routes: list[tuple[str, re.Pattern[str], Handler]] = []
+
+    def route(self, method: str, pattern: str, handler: Handler) -> None:
+        self._routes.append((method.upper(), re.compile(f"^{pattern}$"), handler))
+
+    async def start(self, host: str, port: int) -> asyncio.Server:
+        return await asyncio.start_server(self._client, host, port, limit=MAX_HEADER, reuse_address=True)
+
+    async def dispatch(self, req: Request) -> Response:
+        path_matched = False
+        for method, pattern, handler in self._routes:
+            m = pattern.match(req.path)
+            if m is None:
+                continue
+            path_matched = True
+            if method != req.method:
+                continue
+            req.params = m.groupdict()
+            try:
+                return await handler(req)
+            except json.JSONDecodeError as exc:
+                return Response.problem(400, "Malformed JSON", "INVALID_MSG_FORMAT", str(exc))
+            except Exception:
+                log.exception("http handler failed", extra={"ctx": {"path": req.path}})
+                return Response.problem(500, "Internal error", "SYSTEM_FAILURE")
+        return Response(405 if path_matched else 404, b"")
+
+    async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                try:
+                    head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), IDLE_TIMEOUT)
+                except (TimeoutError, asyncio.IncompleteReadError):
+                    return
+                except asyncio.LimitOverrunError:
+                    await self._send(writer, Response(413, b"headers too large"), close=True)
+                    return
+                lines = head.decode("latin-1").split("\r\n")
+                try:
+                    method, target, version = lines[0].split(" ", 2)
+                except ValueError:
+                    await self._send(writer, Response(400, b"bad request line"), close=True)
+                    return
+                headers: dict[str, str] = {}
+                for line in lines[1:]:
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        headers[k.strip().lower()] = v.strip()
+                length = int(headers.get("content-length", "0") or 0)
+                if length > MAX_BODY:
+                    await self._send(writer, Response(413, b"body too large"), close=True)
+                    return
+                body = await reader.readexactly(length) if length else b""
+                url = urlsplit(target)
+                req = Request(method.upper(), url.path, parse_qs(url.query), headers, body)
+                resp = await self.dispatch(req)
+                close = headers.get("connection", "").lower() == "close" or version == "HTTP/1.0"
+                await self._send(writer, resp, close=close)
+                if close:
+                    return
+        except (ConnectionError, asyncio.IncompleteReadError):
+            return
+        finally:
+            with contextlib.suppress(Exception):
+                writer.close()
+
+    @staticmethod
+    async def _send(writer: asyncio.StreamWriter, resp: Response, *, close: bool) -> None:
+        reason = REASONS.get(resp.status, "Unknown")
+        head = [f"HTTP/1.1 {resp.status} {reason}", f"Content-Length: {len(resp.body)}"]
+        if resp.body or resp.status not in (204,):
+            head.append(f"Content-Type: {resp.content_type}")
+        head.extend(f"{k}: {v}" for k, v in resp.headers.items())
+        head.append("Connection: close" if close else "Connection: keep-alive")
+        writer.write(("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + resp.body)
+        await writer.drain()
+
+
+def admin_routes(
+    server: HttpServer,
+    render_metrics: Callable[[], str],
+    is_ready: Callable[[], bool],
+    is_alive: Callable[[], bool] = lambda: True,
+) -> None:
+    async def metrics(_: Request) -> Response:
+        return Response(200, render_metrics().encode(), "text/plain; version=0.0.4; charset=utf-8")
+
+    async def healthz(_: Request) -> Response:
+        return Response(200, b"ok\n") if is_alive() else Response(503, b"unhealthy\n")
+
+    async def readyz(_: Request) -> Response:
+        return Response(200, b"ready\n") if is_ready() else Response(503, b"not ready\n")
+
+    server.route("GET", "/metrics", metrics)
+    server.route("GET", "/healthz", healthz)
+    server.route("GET", "/readyz", readyz)

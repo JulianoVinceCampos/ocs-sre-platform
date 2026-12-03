@@ -1,0 +1,35 @@
+# Fictitious support contract used by `ocs-vendor-sla` and the demo console.
+vendor = "Fornecedor Exemplo de Plataforma OCS"
+contract_id = "CT-2026-014"
+service = "Suporte 24x7 e sustentação da plataforma de tarifação online"
+monthly_fee = 180000.00
+currency = "BRL"
+credit_cap_pct = 25.0
+
+[availability]
+target = 99.95
+# Highest breached tier wins: below 99.95% -> 5%, below 99.9% -> 10%, below 99.5% -> 20%.
+tiers = [
+  { below = 99.95, credit_pct = 5.0 },
+  { below = 99.9,  credit_pct = 10.0 },
+  { below = 99.5,  credit_pct = 20.0 },
+]
+
+# Response = first qualified engineer acknowledgment; restore = service back (workaround counts).
+[severity.P1]
+response_minutes = 15
+restore_hours = 4
+response_credit_pct = 1.0
+restore_credit_pct = 3.0
+
+[severity.P2]
+response_minutes = 30
+restore_hours = 8
+response_credit_pct = 0.5
+restore_credit_pct = 1.0
+
+[severity.P3]
+response_minutes = 240
+restore_hours = 72
+response_credit_pct = 0.0
+restore_credit_pct = 0.25

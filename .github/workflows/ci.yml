@@ -1,0 +1,401 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Superseded PR runs are cancelled; every commit on main is checked to completion.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_NO_INPUT: "1"
+  HELM_VERSION: v3.16.3
+  KUBECONFORM_VERSION: v0.6.7
+  KUBERNETES_VERSION: 1.30.0
+  TERRAFORM_VERSION: 1.10.5
+  TFLINT_VERSION: v0.54.0
+
+jobs:
+  lint:
+    name: lint (ruff, mypy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev]"
+      - run: ruff check --output-format=github .
+      - run: ruff format --check --diff .
+      - run: mypy src
+
+  test:
+    name: test (python ${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev]"
+      # Oracle integration tests skip themselves here (no OCS_ORACLE_DSN); they run in
+      # the oracle-integration job against a real database.
+      - run: >-
+          pytest
+          --cov=ocs --cov-branch
+          --cov-report=term-missing:skip-covered
+          --cov-report=xml:coverage.xml
+          --junitxml=junit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-py${{ matrix.python-version }}
+          path: |
+            coverage.xml
+            junit.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+  e2e:
+    name: e2e demo (2 OCS + DRA + load + pcap)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e .
+      - run: bash scripts/demo.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-demo
+          path: var/demo/
+          if-no-files-found: warn
+          retention-days: 14
+
+  shellcheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # shellcheck is preinstalled on the GitHub-hosted Ubuntu images.
+      - run: shellcheck --version
+      - run: shellcheck --external-sources --severity=style scripts/*.sh
+
+  bandit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev]"
+      - run: bandit -r src -q
+
+  gitleaks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Only required when the repository belongs to an organization.
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+
+  docker:
+    name: docker (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: default
+            extras: ""
+          - variant: oracle
+            extras: oracle
+    env:
+      IMAGE: ocs-sre-platform:ci-${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: ${{ env.IMAGE }}
+          build-args: |
+            EXTRAS=${{ matrix.extras }}
+            VERSION=ci-${{ github.sha }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
+      - name: Smoke test (non-root user; ocs-server and the default ocs-demo answer)
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect -f '{{.Config.User}}' "$IMAGE")" = "10001:10001"
+          # Same runtime constraints as compose/Kubernetes: read-only root, no capabilities,
+          # writable state only in /app/var (anonymous volume, initialised from the image).
+          hardened=(--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges -v /app/var)
+          wait_for() {  # url, container
+            for _ in $(seq 1 30); do
+              if curl -fsS -o /dev/null "$1"; then return 0; fi
+              sleep 1
+            done
+            docker logs "$2"
+            return 1
+          }
+          docker run -d --name ocs-smoke "${hardened[@]}" -p 127.0.0.1:9300:9300 "$IMAGE" ocs-server
+          wait_for http://127.0.0.1:9300/readyz ocs-smoke
+          curl -fsS http://127.0.0.1:9300/metrics | grep -q '^ocs_build_info'
+          # Default command: the web console with two OCS nodes and a DRA behind one port.
+          docker run -d --name ocs-smoke-demo "${hardened[@]}" -p 127.0.0.1:8000:8000 "$IMAGE"
+          wait_for http://127.0.0.1:8000/readyz ocs-smoke-demo
+          curl -fsS http://127.0.0.1:8000/api/overview | python3 -c 'import json, sys; d = json.load(sys.stdin); assert all(n["up"] for n in d["nodes"]), d["nodes"]'
+          curl -fsS http://127.0.0.1:8000/ | grep -q 'app.js?v='
+          echo "ready"
+      - name: Smoke test cleanup
+        if: always()
+        run: docker rm -f -v ocs-smoke ocs-smoke-demo >/dev/null 2>&1 || true
+      - name: Trivy image scan (fixable CRITICAL/HIGH fail the build)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+      - name: SBOM (SPDX)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.IMAGE }}
+          format: spdx-json
+          output-file: sbom-${{ matrix.variant }}.spdx.json
+          artifact-name: sbom-${{ matrix.variant }}.spdx.json
+          upload-release-assets: false
+
+  helm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install kubeconform (checksum verified)
+        run: |
+          set -euo pipefail
+          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$base/kubeconform-linux-amd64.tar.gz"
+          curl -fsSLO "$base/CHECKSUMS"
+          grep ' kubeconform-linux-amd64.tar.gz$' CHECKSUMS | sha256sum --check --strict
+          tar -xzf kubeconform-linux-amd64.tar.gz kubeconform
+          sudo install -m 0755 kubeconform /usr/local/bin/kubeconform
+      - name: helm lint
+        run: |
+          set -euo pipefail
+          helm lint deploy/helm/ocs
+          helm lint deploy/helm/ocs \
+            --set ocs.store=oracle \
+            --set ocs.oracle.dsn=oracle.db.svc:1521/FREEPDB1 \
+            --set ocs.oracle.existingSecret=ocs-oracle
+      - name: helm template | kubeconform
+        run: |
+          set -euo pipefail
+          # Prometheus Operator CRDs are validated against the community CRD catalog;
+          # --api-versions renders the PrometheusRule/PodMonitor templates as on a real cluster.
+          validate() {
+            kubeconform -strict -summary -ignore-missing-schemas \
+              -kubernetes-version "$KUBERNETES_VERSION" \
+              -schema-location default \
+              -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+          }
+          echo "--- default values"
+          helm template ocs deploy/helm/ocs --namespace ocs \
+            --api-versions monitoring.coreos.com/v1 | validate
+          echo "--- oracle store"
+          helm template ocs deploy/helm/ocs --namespace ocs \
+            --api-versions monitoring.coreos.com/v1 \
+            --set ocs.store=oracle \
+            --set ocs.oracle.dsn=oracle.db.svc:1521/FREEPDB1 \
+            --set ocs.oracle.existingSecret=ocs-oracle | validate
+
+  terraform:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+      - run: terraform fmt -check -recursive -diff deploy/terraform
+      - name: init + validate (no backend, no credentials)
+        run: |
+          set -euo pipefail
+          for env in dev prod; do
+            echo "--- envs/$env"
+            terraform -chdir="deploy/terraform/envs/$env" init -backend=false -input=false
+            terraform -chdir="deploy/terraform/envs/$env" validate
+          done
+      - uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+      - name: tflint
+        working-directory: deploy/terraform
+        env:
+          GITHUB_TOKEN: ${{ github.token }}   # avoids API rate limits when fetching plugins
+        run: |
+          tflint --init
+          tflint --recursive --format compact
+
+  iac-scan:
+    name: IaC scan (Trivy config)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Dockerfile, compose, Helm chart (rendered by Trivy) and Terraform.
+      - name: Trivy config scan (SARIF, all findings)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          format: sarif
+          output: trivy-iac.sarif
+          exit-code: "0"
+      - name: Upload to code scanning
+        # Fork PRs get a read-only token; the gate below still runs for them.
+        if: >-
+          always() &&
+          (github.event_name != 'pull_request' ||
+           github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-iac.sarif
+          category: trivy-iac
+      - name: Trivy config gate (CRITICAL/HIGH)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          format: table
+          exit-code: "1"
+          severity: CRITICAL,HIGH
+
+  oracle-integration:
+    name: oracle integration (Oracle Database 23ai Free)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23-slim
+        env:
+          ORACLE_RANDOM_PASSWORD: "yes"
+          APP_USER: ocs
+          APP_USER_PASSWORD: ocs_ci_only   # gitleaks:allow (ephemeral CI database)
+        ports:
+          - 1521:1521
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+          --health-start-period 30s
+    env:
+      OCS_ORACLE_DSN: localhost:1521/FREEPDB1
+      OCS_ORACLE_USER: ocs
+      OCS_ORACLE_PASSWORD: ocs_ci_only   # gitleaks:allow (ephemeral CI database)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev,oracle]"
+      - name: Apply schema
+        run: >-
+          ocs-oracle-schema apply
+          --dsn "$OCS_ORACLE_DSN"
+          --user "$OCS_ORACLE_USER"
+          --password-env OCS_ORACLE_PASSWORD
+          --dir db/oracle/schema
+      - run: pytest tests/integration -m oracle -v
+
+  # Single required check for branch protection.
+  ci-ok:
+    if: always()
+    needs: [lint, test, e2e, shellcheck, bandit, gitleaks, docker, helm, terraform, iac-scan, oracle-integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: All jobs succeeded
+        run: |
+          if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" == "true" ]]; then
+            echo "::error::at least one required job did not succeed"
+            exit 1
+          fi

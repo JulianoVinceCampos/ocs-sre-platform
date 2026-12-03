@@ -1,0 +1,79 @@
+# Demo subscribers (in-memory store). The same data is seeded in Oracle by
+# db/oracle/schema/090_seed_demo.sql. MONETARY amounts in BRL; other kinds in service units.
+
+[[subscribers]]
+msisdn = "5511990000001"
+imsi = "001010000000001"
+status = "ACTIVE"
+plan = "PRE-PAGO-LAB"
+
+  [[subscribers.buckets]]
+  id = "main"
+  kind = "MONETARY"
+  amount = "50.00"
+  priority = 100
+
+  [[subscribers.buckets]]
+  id = "data-30d"
+  kind = "DATA"
+  amount = 1073741824          # 1 GiB
+  rating_groups = [100]
+  expires_in_days = 30
+  priority = 10
+
+  [[subscribers.buckets]]
+  id = "social-30d"
+  kind = "DATA"
+  amount = 2147483648          # 2 GiB, social apps only
+  rating_groups = [101]
+  expires_in_days = 30
+  priority = 10
+
+  [[subscribers.buckets]]
+  id = "voice-100min"
+  kind = "VOICE"
+  amount = 6000
+  rating_groups = [300]
+  expires_in_days = 30
+  priority = 10
+
+  [[subscribers.buckets]]
+  id = "sms-100"
+  kind = "SMS"
+  amount = 100
+  rating_groups = [400]
+  expires_in_days = 30
+  priority = 10
+
+[[subscribers]]
+msisdn = "5511990000002"
+imsi = "001010000000002"
+status = "ACTIVE"
+
+  [[subscribers.buckets]]
+  id = "main"
+  kind = "MONETARY"
+  amount = "0.50"              # ~20 MiB of home peak data: shows Final-Unit-Indication
+  priority = 100
+
+[[subscribers]]
+msisdn = "5511990000003"
+imsi = "001010000000003"
+status = "SUSPENDED"           # shows DIAMETER_END_USER_SERVICE_DENIED (4010)
+
+  [[subscribers.buckets]]
+  id = "main"
+  kind = "MONETARY"
+  amount = "10.00"
+  priority = 100
+
+[[subscribers]]
+msisdn = "5511990000004"
+imsi = "001010000000004"
+status = "ACTIVE"              # no balance: shows DIAMETER_CREDIT_LIMIT_REACHED (4012)
+
+  [[subscribers.buckets]]
+  id = "main"
+  kind = "MONETARY"
+  amount = "0.00"
+  priority = 100

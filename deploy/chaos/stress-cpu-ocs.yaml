@@ -1,0 +1,35 @@
+# Experiment 4: CPU pressure on one OCS pod (noisy neighbour, runaway thread, GC storm),
+# 2 stress workers at 90 % load inside the ocs container, for 5 minutes.
+#
+# Hypothesis: CCR latency of the stressed pod rises (only its ~1/N share of the traffic),
+# the latency SLI degrades proportionally without a fast-burn page, and the probes do NOT
+# turn the slowdown into an outage: no liveness restart (3 x 10 s, timeout 2 s), at most a
+# readiness flap that sheds new sessions to the other pods.
+#
+# The chart sets no CPU limit, so the stressors compete inside the pod's cgroup and can also
+# take idle node CPU: pods co-located on the same node (possibly a DRA) are inside the blast
+# radius. With store=oracle and the OCS HPA enabled, expect a scale-out triggered by the
+# stressor itself, a reminder that CPU utilisation is a proxy for demand, not demand.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: StressChaos
+metadata:
+  name: ocs-cpu-stress
+  namespace: ocs
+  labels:
+    app.kubernetes.io/part-of: ocs-sre-platform
+    chaos.ocs-sre-platform/experiment: cpu-stress
+spec:
+  mode: one
+  selector:
+    namespaces:
+      - ocs
+    labelSelectors:
+      app.kubernetes.io/instance: ocs
+      app.kubernetes.io/component: ocs
+  containerNames:
+    - ocs
+  stressors:
+    cpu:
+      workers: 2
+      load: 90
+  duration: "5m"

@@ -1,0 +1,108 @@
+# Publicar a console em hospedagem gratuita
+
+A imagem tem um único comando padrão, `ocs-demo`, que sobe a plataforma inteira num processo:
+dois nós OCS, o DRA, tráfego de fundo, simulador, caos, SLOs e as ferramentas. Tudo fica atrás de
+**uma porta HTTP** (`$PORT`, padrão 8000), que é o que as plataformas gratuitas oferecem.
+
+| Opção | Custo | O que você ganha | Limitações |
+|---|---|---|---|
+| `docker run` local | zero | tudo, inclusive Diameter na 3868 e métricas na 9300 | só na sua máquina |
+| GitHub Codespaces | cota mensal gratuita da conta pessoal | ambiente de desenvolvimento com a console aberta | consome a cota enquanto estiver ligado |
+| Render (plano free) | zero | URL pública com HTTPS, deploy a cada push | hiberna após inatividade; o primeiro acesso demora |
+| Hugging Face Spaces (CPU basic) | zero | URL pública, sem cartão | roda a imagem publicada no GHCR |
+| Koyeb (instância free) | zero | URL pública, build a partir do GitHub | recursos pequenos; consulte as regras atuais |
+
+Os limites dos planos gratuitos mudam com o tempo. Confira a página de preços do provedor antes de
+divulgar a URL.
+
+## O que muda numa plataforma pública
+
+- Só a porta HTTP fica exposta. Diameter (3868) e as portas de métricas (9300 a 9302) continuam
+  funcionando dentro do contêiner, e a console mostra tudo o que passa por elas.
+- O estado é efêmero: CDRs, ledger e saldos recomeçam a cada reinício. A plataforma não guarda nada
+  que precise sobreviver.
+- Qualquer visitante pode derrubar nós. A **auto-cura** (`OCS_DEMO_AUTOHEAL`, 600 s por padrão)
+  reinicia os nós e remove as falhas injetadas 10 minutos depois da última ação de caos.
+- O teste de carga é limitado a 3.000 sessões e 100 conexões simultâneas por execução.
+- Assinantes sintéticos sem saldo recebem recarga automática, então o tráfego de fundo não
+  degenera em 4012 com o passar das horas.
+
+## Variáveis de ambiente
+
+| Variável | Padrão | Uso |
+|---|---|---|
+| `PORT` | `8000` | porta HTTP da console |
+| `HOST` | `0.0.0.0` | endereço de escuta da console |
+| `OCS_DEMO_DATA` | `/app/var/demo` na imagem | CDRs, ledger e pcap; cai para `/tmp/ocs-demo` se não houver permissão de escrita |
+| `OCS_DEMO_TRAFFIC` | `3` | sessões de fundo iniciadas por segundo (0 desliga) |
+| `OCS_DEMO_SYNTHETIC` | `300` | assinantes sintéticos além dos quatro de demonstração |
+| `OCS_DEMO_AUTOHEAL` | `600` | segundos sem caos até a auto-cura (0 desliga) |
+| `OCS_DEMO_DIAMETER` | `0.0.0.0:3868` | onde o DRA da demo escuta |
+| `OCS_DEMO_ADMIN` | `9301,9302,9300` | portas de métricas de ocs-a, ocs-b e DRA (`off` desliga) |
+| `OCS_DEMO_REPO_URL` | `https://github.com/OWNER/ocs-sre-platform` | links da console para o código e os runbooks |
+
+## Local
+
+```bash
+docker build -t ocs-sre-platform .
+docker run --rm -p 8000:8000 -p 3868:3868 -p 9300:9300 ocs-sre-platform
+# http://localhost:8000
+# Diameter de fora:   ocs-loadgen --target 127.0.0.1:3868 --sessions 500 --pcap gy.pcap
+# Métricas do DRA:    curl -s localhost:9300/metrics | grep dra_
+```
+
+Com compose, `docker compose up --build demo` sobe só a console (porta 8000, Diameter em 3870).
+O laboratório completo com Prometheus, Alertmanager e Grafana continua sendo `docker compose up -d`.
+
+Sem Docker, com Python 3.11 ou mais novo:
+
+```bash
+pip install -e .
+ocs-demo        # a partir da raiz do repositório
+```
+
+## GitHub Codespaces
+
+O repositório tem `.devcontainer/devcontainer.json`. Em **Code → Codespaces → Create codespace**, o
+ambiente instala o projeto, executa `ocs-demo` no terminal e abre a porta 8000 no navegador. Desligue
+o codespace quando terminar para não gastar a cota.
+
+## Render
+
+1. Em [render.com](https://render.com), **New → Blueprint** e selecione o repositório. O arquivo
+   `render.yaml` define um web service Docker no plano `free`, com health check em `/healthz`.
+2. Ajuste `OCS_DEMO_REPO_URL` para o seu repositório.
+3. Cada push na branch padrão gera um novo deploy.
+
+Alternativa sem Blueprint: **New → Web Service → Docker**, porta 8000, health check `/healthz`.
+
+## Hugging Face Spaces
+
+O Space roda a imagem que o workflow `release.yml` publica no GHCR quando você cria uma tag `v*`.
+
+1. Crie a tag e publique a imagem: `git tag v0.1.0 && git push origin v0.1.0`.
+2. No GitHub, em **Packages → ocs-sre-platform → Package settings**, deixe o pacote **público**.
+3. Crie um Space com SDK **Docker** (hardware CPU basic).
+4. Copie `deploy/huggingface/Dockerfile` e `deploy/huggingface/README.md` para a raiz do Space,
+   troque `OWNER` pelo seu usuário (minúsculo na imagem) e faça o push.
+
+O Space executa o contêiner com UID 1000. A demo detecta que não pode escrever em `/app/var` e usa
+`/tmp/ocs-demo`.
+
+## Koyeb
+
+**Create Web Service → GitHub**, builder **Dockerfile**, porta **8000** (HTTP), health check
+`/healthz`, instância gratuita. Também dá para apontar para a imagem pública do GHCR em vez de
+compilar a partir do código.
+
+## Conferir o deploy
+
+```bash
+URL=https://sua-url
+curl -fsS $URL/healthz                 # ok
+curl -fsS $URL/readyz                  # ready (há pelo menos um OCS conectado ao DRA)
+curl -fsS $URL/api/overview | head -c 300
+```
+
+Na console, a aba **Painel** deve mostrar vazão acima de zero em poucos segundos e os dois nós em
+verde na topologia.
