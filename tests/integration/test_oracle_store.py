@@ -16,7 +16,6 @@ import uuid
 from ocs.charging.models import Outcome, RequestType, UnitRequest, utc_now
 from ocs.charging.system import OnlineChargingSystem
 from ocs.store.base import ConcurrencyError
-
 from tests.helpers import POOR, RICH, ccr, load_plan
 
 try:  # marker for `pytest -m oracle`; plain unittest runs do not need pytest
@@ -37,8 +36,9 @@ class OracleStoreIntegrationTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         from ocs.store.oracle import OracleStore
 
-        cls.store = OracleStore(DSN, os.environ["OCS_ORACLE_USER"], os.environ["OCS_ORACLE_PASSWORD"],
-                                pool_min=1, pool_max=4)
+        cls.store = OracleStore(
+            DSN, os.environ["OCS_ORACLE_USER"], os.environ["OCS_ORACLE_PASSWORD"], pool_min=1, pool_max=4
+        )
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -47,8 +47,10 @@ class OracleStoreIntegrationTests(unittest.TestCase):
     def ledger(self, session_id: str) -> list[tuple[str, str, int]]:
         with self.store._conn() as conn:  # type: ignore[union-attr]
             cur = conn.cursor()
-            cur.execute("SELECT reason, bucket_id, delta FROM ledger WHERE session_id = :s ORDER BY ledger_id",
-                        {"s": session_id})
+            cur.execute(
+                "SELECT reason, bucket_id, delta FROM ledger WHERE session_id = :s ORDER BY ledger_id",
+                {"s": session_id},
+            )
             return [(str(r[0]), str(r[1]), int(r[2])) for r in cur.fetchall()]
 
     def test_ping_and_lookup_by_imsi(self) -> None:
@@ -60,12 +62,14 @@ class OracleStoreIntegrationTests(unittest.TestCase):
     def test_data_session_reserves_commits_and_releases_in_oracle(self) -> None:
         store = self.store
         assert store is not None
-        ocs = OnlineChargingSystem(load_plan(), store, node="ocs-it", data_dir=self.tmp.name, validity_time=600)
+        ocs = OnlineChargingSystem(
+            load_plan(), store, node="ocs-it", data_dir=self.tmp.name, validity_time=600
+        )
         self.addCleanup(ocs.close)
         before = store.load(RICH)
         allowance_before = before.buckets["data-30d"].amount
         sid = f"it.ocs.lab;{uuid.uuid4().hex}"
-        I, U, T = RequestType.INITIAL, RequestType.UPDATE, RequestType.TERMINATION
+        I, U, T = RequestType.INITIAL, RequestType.UPDATE, RequestType.TERMINATION  # noqa: E741 - CCR-I/U/T
 
         r = ocs.charge_session(ccr(sid, RICH, I, 0, [UnitRequest(100)], utc_now()))
         self.assertEqual(r.outcome, Outcome.SUCCESS)

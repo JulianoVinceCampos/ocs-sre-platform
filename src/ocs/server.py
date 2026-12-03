@@ -101,15 +101,13 @@ class OcsSettings:
 
 def build_store(settings: OcsSettings, ledger: LedgerWriter) -> BalanceStore:
     if settings.store == "oracle":
-        from ocs.store.oracle import OracleStore  # optional dependency, imported lazily
+        from ocs.store.oracle import OracleStore  # noqa: PLC0415 - optional, imported lazily
 
         return OracleStore(settings.oracle_dsn, settings.oracle_user, settings.oracle_password)
     if settings.store != "memory":
         raise ValueError(f"unknown OCS_STORE {settings.store!r}")
     store = InMemoryStore(ledger_sink=ledger)
-    count = provision_memory_store(
-        store, utc_now(), settings.subscribers_file, settings.seed_subscribers
-    )
+    count = provision_memory_store(store, utc_now(), settings.subscribers_file, settings.seed_subscribers)
     log.info("subscribers provisioned", extra={"ctx": {"count": count, "store": "memory"}})
     return store
 
@@ -117,7 +115,9 @@ def build_store(settings: OcsSettings, ledger: LedgerWriter) -> BalanceStore:
 class OcsNode:
     """One OCS instance. `store` may be shared between nodes (as a shared database would be)."""
 
-    def __init__(self, settings: OcsSettings, *, store: BalanceStore | None = None, plan: TariffPlan | None = None):
+    def __init__(
+        self, settings: OcsSettings, *, store: BalanceStore | None = None, plan: TariffPlan | None = None
+    ):
         self.settings = settings
         self.plan = plan or TariffPlan.from_toml(settings.tariff_file)
         self.ledger = LedgerWriter(Path(settings.data_dir) / "ledger", settings.node)
@@ -182,7 +182,10 @@ class OcsNode:
         admin = HttpServer()
         admin_routes(admin, self.registry.render, self._is_ready)
         self.http_ports: dict[str, int] = {}
-        for kind, listen, srv, default in (("nchf", s.http_listen, http, 8080), ("admin", s.admin_listen, admin, 9300)):
+        for kind, listen, srv, default in (
+            ("nchf", s.http_listen, http, 8080),
+            ("admin", s.admin_listen, admin, 9300),
+        ):
             if listen:  # empty = disabled; port 0 = ephemeral (tests)
                 h, p = split_hostport(listen, default)
                 server = await srv.start(h, p)
@@ -192,8 +195,16 @@ class OcsNode:
         self.ready = True
         log.info(
             "ocs node started",
-            extra={"ctx": {"event": "node.started", "origin_host": s.origin_host, "diameter": s.diameter_listen,
-                           "nchf": s.http_listen, "admin": s.admin_listen, "store": self.store.name}},
+            extra={
+                "ctx": {
+                    "event": "node.started",
+                    "origin_host": s.origin_host,
+                    "diameter": s.diameter_listen,
+                    "nchf": s.http_listen,
+                    "admin": s.admin_listen,
+                    "store": self.store.name,
+                }
+            },
         )
 
     async def _housekeeping(self) -> None:
@@ -216,8 +227,12 @@ class OcsNode:
         peers = list(self.peers)
         if drain:
             log.info("draining", extra={"ctx": {"event": "shutdown.drain", "peers": len(peers)}})
-            await asyncio.gather(*(p.drain(self.settings.drain_seconds) for p in peers), return_exceptions=True)
-            await asyncio.gather(*(p.close(c.DisconnectCause.REBOOTING) for p in peers), return_exceptions=True)
+            await asyncio.gather(
+                *(p.drain(self.settings.drain_seconds) for p in peers), return_exceptions=True
+            )
+            await asyncio.gather(
+                *(p.close(c.DisconnectCause.REBOOTING) for p in peers), return_exceptions=True
+            )
         else:
             await asyncio.gather(*(p.abort("node crashed") for p in peers), return_exceptions=True)
             lost = self.ocs.sessions.drop_all()  # process memory is gone; reservations stay in the store

@@ -81,7 +81,13 @@ def make_ocs(
     provision_memory_store(store, clock(), CONFIG / "subscribers.toml", synthetic)
     observer = RecordingObserver()
     ocs = OnlineChargingSystem(
-        load_plan(), store, node="ocs-test", data_dir=data_dir, clock=clock, validity_time=600, observer=observer
+        load_plan(),
+        store,
+        node="ocs-test",
+        data_dir=data_dir,
+        clock=clock,
+        validity_time=600,
+        observer=observer,
     )
     return ocs, store, clock, observer
 

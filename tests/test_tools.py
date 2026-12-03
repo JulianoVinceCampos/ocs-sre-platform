@@ -1,4 +1,4 @@
-"""Operational tools: network probe, revenue assurance, Oracle doctor/store (fake driver), SLO and vendor SLA."""
+"""Operational tools: netprobe, revenue assurance, Oracle doctor/store (fake driver), SLO, vendor SLA."""
 
 import asyncio
 import contextlib
@@ -78,19 +78,31 @@ class RevenueAssuranceTests(unittest.TestCase):
     def test_detects_mismatch_and_billing_without_debit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            self.write(d / "cdr", [
-                {"session_id": "a", "rating_group": 100, "charged_micros": 500},
-                {"session_id": "b", "rating_group": 100, "charged_micros": 300},
-                {"session_id": "c", "rating_group": 100, "charged_micros": 70},
-                {"session_id": "z", "rating_group": 999, "charged_micros": 0},
-            ])
+            self.write(
+                d / "cdr",
+                [
+                    {"session_id": "a", "rating_group": 100, "charged_micros": 500},
+                    {"session_id": "b", "rating_group": 100, "charged_micros": 300},
+                    {"session_id": "c", "rating_group": 100, "charged_micros": 70},
+                    {"session_id": "z", "rating_group": 999, "charged_micros": 0},
+                ],
+            )
             money = {"bucket_kind": "MONETARY", "rating_group": 100}
-            self.write(d / "ledger", [
-                {**money, "session_id": "a", "delta": -500, "reason": "DEBIT"},
-                {**money, "session_id": "b", "delta": -250, "reason": "DEBIT"},
-                {**money, "session_id": "e", "delta": -10, "reason": "EXPIRY"},
-                {"bucket_kind": "DATA", "rating_group": 100, "session_id": "a", "delta": -9999, "reason": "DEBIT"},
-            ])
+            self.write(
+                d / "ledger",
+                [
+                    {**money, "session_id": "a", "delta": -500, "reason": "DEBIT"},
+                    {**money, "session_id": "b", "delta": -250, "reason": "DEBIT"},
+                    {**money, "session_id": "e", "delta": -10, "reason": "EXPIRY"},
+                    {
+                        "bucket_kind": "DATA",
+                        "rating_group": 100,
+                        "session_id": "a",
+                        "delta": -9999,
+                        "reason": "DEBIT",
+                    },
+                ],
+            )
             r = reconcile(d / "cdr", d / "ledger")
         self.assertEqual(r["matched"], 2)  # a, and zero-rated z
         self.assertEqual([m["session_id"] for m in r["mismatches"]], ["b"])
@@ -172,8 +184,18 @@ class OracleStoreTests(unittest.TestCase):
     def test_save_is_one_transaction_with_ledger(self) -> None:
         db = FakeDb()
         store = OracleStore("", "", "", pool=db)
-        entry = LedgerEntry(datetime(2026, 11, 30, tzinfo=UTC), "5511990000001", "s1", None, "main",
-                            BucketKind.MONETARY, 100, -100, 1024, "DEBIT")
+        entry = LedgerEntry(
+            datetime(2026, 11, 30, tzinfo=UTC),
+            "5511990000001",
+            "s1",
+            None,
+            "main",
+            BucketKind.MONETARY,
+            100,
+            -100,
+            1024,
+            "DEBIT",
+        )
         store.save(self.account(), 3, [entry])
         self.assertEqual((db.commits, db.rollbacks), (1, 0))
         self.assertTrue(db.statements[0].startswith("UPDATE subscriber SET version = version + 1"))
@@ -210,24 +232,61 @@ class OracleDoctorTests(unittest.TestCase):
     def test_heuristics(self) -> None:
         results = {
             "top_sql_elapsed": [
-                {"SQL_ID": "abc", "PLAN_HASH_VALUE": 1, "ELAPSED_MS_PER_EXEC": 80, "BUFFER_GETS_PER_EXEC": 52000,
-                 "ROWS_PER_EXEC": 1, "SQL_TEXT": "SELECT * FROM reservation WHERE session_id = :1"},
-                {"SQL_ID": "abc", "PLAN_HASH_VALUE": 2, "ELAPSED_MS_PER_EXEC": 2, "BUFFER_GETS_PER_EXEC": 5,
-                 "ROWS_PER_EXEC": 1, "SQL_TEXT": "SELECT * FROM reservation WHERE session_id = :1"},
+                {
+                    "SQL_ID": "abc",
+                    "PLAN_HASH_VALUE": 1,
+                    "ELAPSED_MS_PER_EXEC": 80,
+                    "BUFFER_GETS_PER_EXEC": 52000,
+                    "ROWS_PER_EXEC": 1,
+                    "SQL_TEXT": "SELECT * FROM reservation WHERE session_id = :1",
+                },
+                {
+                    "SQL_ID": "abc",
+                    "PLAN_HASH_VALUE": 2,
+                    "ELAPSED_MS_PER_EXEC": 2,
+                    "BUFFER_GETS_PER_EXEC": 5,
+                    "ROWS_PER_EXEC": 1,
+                    "SQL_TEXT": "SELECT * FROM reservation WHERE session_id = :1",
+                },
             ],
             "wait_events_ash": [
                 {"EVENT": "enq: TX - row lock contention", "WAIT_CLASS": "Application", "PCT": 55},
                 {"EVENT": "CPU", "WAIT_CLASS": "CPU", "PCT": 30},
             ],
             "blocking_sessions": [
-                {"LVL": 1, "SID": 10, "SERIAL": 1, "USERNAME": "OCS", "BLOCKING_SESSION": None,
-                 "EVENT": "SQL*Net message from client", "SECONDS_IN_WAIT": 0, "SQL_ID": None, "OBJECT_NAME": "SUBSCRIBER"},
-                {"LVL": 2, "SID": 11, "SERIAL": 7, "USERNAME": "OCS", "BLOCKING_SESSION": 10,
-                 "EVENT": "enq: TX - row lock contention", "SECONDS_IN_WAIT": 42, "SQL_ID": "x", "OBJECT_NAME": "SUBSCRIBER"},
+                {
+                    "LVL": 1,
+                    "SID": 10,
+                    "SERIAL": 1,
+                    "USERNAME": "OCS",
+                    "BLOCKING_SESSION": None,
+                    "EVENT": "SQL*Net message from client",
+                    "SECONDS_IN_WAIT": 0,
+                    "SQL_ID": None,
+                    "OBJECT_NAME": "SUBSCRIBER",
+                },
+                {
+                    "LVL": 2,
+                    "SID": 11,
+                    "SERIAL": 7,
+                    "USERNAME": "OCS",
+                    "BLOCKING_SESSION": 10,
+                    "EVENT": "enq: TX - row lock contention",
+                    "SECONDS_IN_WAIT": 42,
+                    "SQL_ID": "x",
+                    "OBJECT_NAME": "SUBSCRIBER",
+                },
             ],
-            "log_file_sync": [{"EVENT": "log file sync", "AVG_WAIT_MS": 12}, {"EVENT": "log file parallel write", "AVG_WAIT_MS": 10}],
-            "tablespace_usage": [{"TABLESPACE_NAME": "OCS_DATA", "USED_MB": 9400, "MAX_MB": 10000, "USED_PCT": 94}],
-            "stale_reservations": [{"STATUS": "ACTIVE", "CNT": 320, "OLDEST_EXPIRES_AT": datetime(2026, 11, 30, 11, 0)}],
+            "log_file_sync": [
+                {"EVENT": "log file sync", "AVG_WAIT_MS": 12},
+                {"EVENT": "log file parallel write", "AVG_WAIT_MS": 10},
+            ],
+            "tablespace_usage": [
+                {"TABLESPACE_NAME": "OCS_DATA", "USED_MB": 9400, "MAX_MB": 10000, "USED_PCT": 94}
+            ],
+            "stale_reservations": [
+                {"STATUS": "ACTIVE", "CNT": 320, "OLDEST_EXPIRES_AT": datetime(2026, 11, 30, 11, 0)}
+            ],
         }
         findings = oracle_doctor.diagnose(results, self.NOW)
         titles = " | ".join(f.title for f in findings)
@@ -245,8 +304,10 @@ class OracleDoctorTests(unittest.TestCase):
 
     def test_collect_without_diagnostics_pack(self) -> None:
         db = FakeDb()
-        db.canned["v$system_event"] = (["EVENT", "WAIT_CLASS", "TOTAL_WAITS", "TIME_WAITED_MICRO"],
-                                       [("log file sync", "Commit", 10, 1000)])
+        db.canned["v$system_event"] = (
+            ["EVENT", "WAIT_CLASS", "TOTAL_WAITS", "TIME_WAITED_MICRO"],
+            [("log file sync", "Commit", 10, 1000)],
+        )
         with tempfile.TemporaryDirectory() as tmp:
             for name in oracle_doctor.QUERIES:
                 Path(tmp, f"{name}.sql").write_text(f"SELECT 1 AS {name.upper()} FROM dual\n/\n")
@@ -278,14 +339,16 @@ class SloTests(unittest.TestCase):
     def test_burn_alert_needs_both_windows(self) -> None:
         alerts = [slo.BurnAlert("1h", "5m", 14.4, "page")]
         self.assertTrue(slo.evaluate_burn_alerts({"1h": 20, "5m": 15}, alerts)[0]["firing"])
-        self.assertFalse(slo.evaluate_burn_alerts({"1h": 20, "5m": 2}, alerts)[0]["firing"])  # already recovered
+        self.assertFalse(
+            slo.evaluate_burn_alerts({"1h": 20, "5m": 2}, alerts)[0]["firing"]
+        )  # already recovered
 
     def test_report_and_gate_from_prometheus(self) -> None:
         config = slo.SloConfig.load(ROOT / "config" / "slo.toml")
 
         def fake_query(expr: str) -> float | None:
-            total = "_count" in expr or ('result_code' not in expr and "_bucket" not in expr)
-            window = expr.rsplit("[", 1)[1].split("]")[0]
+            total = "_count" in expr or ("result_code" not in expr and "_bucket" not in expr)
+            window = expr.rsplit("[", 1)[1].split("]", maxsplit=1)[0]
             if total:
                 return 100.0
             if "result_code" in expr:  # availability: bad events
@@ -319,7 +382,9 @@ class VendorSlaTests(unittest.TestCase):
 
     def test_overlapping_outages_are_not_double_counted(self) -> None:
         t = datetime(2026, 11, 1, tzinfo=UTC)
-        merged = vendor_sla.merge_intervals([(t, t + timedelta(hours=1)), (t + timedelta(minutes=30), t + timedelta(hours=2))])
+        merged = vendor_sla.merge_intervals(
+            [(t, t + timedelta(hours=1)), (t + timedelta(minutes=30), t + timedelta(hours=2))]
+        )
         self.assertEqual(merged, [(t, t + timedelta(hours=2))])
 
 

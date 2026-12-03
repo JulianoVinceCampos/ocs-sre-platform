@@ -4,7 +4,6 @@ from datetime import UTC, datetime, timedelta
 
 from ocs.charging.models import RatingContext, UnitKind
 from ocs.charging.rating import RatingEngine, RatingError, TariffPlan
-
 from tests.helpers import CONFIG, MIB, MONDAY_PEAK, SATURDAY_OFFPEAK, load_plan
 
 

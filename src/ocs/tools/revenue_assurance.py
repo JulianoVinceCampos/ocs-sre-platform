@@ -19,8 +19,8 @@ from typing import Any
 def read_jsonl(directory: str | Path) -> Iterator[dict[str, Any]]:
     for path in sorted(Path(directory).glob("*.jsonl")):
         with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
+            for raw in fh:
+                line = raw.strip()
                 if line:
                     yield json.loads(line)
 
@@ -76,9 +76,10 @@ def render(r: dict[str, Any]) -> str:
     status = "OK" if not r["mismatch_count"] and not r["cdr_only_count"] else "DISCREPANCIES"
     lines = [
         f"revenue assurance: {status}",
-        f"  CDRs {r['cdr_records']}, ledger entries {r['ledger_entries']}, (session, rating group) pairs {r['sessions']}",
-        f"  matched {r['matched']}, mismatched {r['mismatch_count']}, billed without debit {r['cdr_only_count']}, "
-        f"debited without CDR {r['ledger_only_count']}",
+        f"  CDRs {r['cdr_records']}, ledger entries {r['ledger_entries']}, "
+        f"(session, rating group) pairs {r['sessions']}",
+        f"  matched {r['matched']}, mismatched {r['mismatch_count']}, "
+        f"billed without debit {r['cdr_only_count']}, debited without CDR {r['ledger_only_count']}",
         f"  billed R$ {r['cdr_total_micros'] / 1e6:,.6f}  debited R$ {r['ledger_total_micros'] / 1e6:,.6f}  "
         f"difference R$ {r['difference_micros'] / 1e6:,.6f}",
     ]

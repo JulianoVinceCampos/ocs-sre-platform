@@ -63,14 +63,22 @@ def _groups_from_db(value: str | None) -> frozenset[int] | None:
 class OracleStore:
     name = "oracle"
 
-    def __init__(self, dsn: str, user: str, password: str, *, pool_min: int = 2, pool_max: int = 16,
-                 pool: Any = None) -> None:
+    def __init__(
+        self, dsn: str, user: str, password: str, *, pool_min: int = 2, pool_max: int = 16, pool: Any = None
+    ) -> None:
         if pool is None:
-            import oracledb  # optional dependency: pip install .[oracle]
+            import oracledb  # noqa: PLC0415 - optional dependency: pip install .[oracle]
 
             pool = oracledb.create_pool(
-                user=user, password=password, dsn=dsn, min=pool_min, max=pool_max, increment=1,
-                getmode=oracledb.POOL_GETMODE_TIMEDWAIT, wait_timeout=2000, ping_interval=30,
+                user=user,
+                password=password,
+                dsn=dsn,
+                min=pool_min,
+                max=pool_max,
+                increment=1,
+                getmode=oracledb.POOL_GETMODE_TIMEDWAIT,
+                wait_timeout=2000,
+                ping_interval=30,
             )
         self._pool = pool
 
@@ -105,7 +113,9 @@ class OracleStore:
             row = cur.fetchone()
             if row is None:
                 raise AccountNotFound(subscriber_id)
-            account = Account(Subscriber(row[0], row[1], SubscriberStatus(row[2]), row[3]), version=int(row[4]))
+            account = Account(
+                Subscriber(row[0], row[1], SubscriberStatus(row[2]), row[3]), version=int(row[4])
+            )
             cur.execute(
                 "SELECT bucket_id, kind, amount, reserved, priority, rating_groups, expires_at "
                 "FROM balance_bucket WHERE subscriber_id = :id",
@@ -113,8 +123,13 @@ class OracleStore:
             )
             for b in cur.fetchall():
                 account.buckets[b[0]] = Bucket(
-                    id=b[0], kind=BucketKind(b[1]), amount=int(b[2]), reserved=int(b[3]), priority=int(b[4]),
-                    rating_groups=_groups_from_db(b[5]), expires_at=_from_db(b[6]),
+                    id=b[0],
+                    kind=BucketKind(b[1]),
+                    amount=int(b[2]),
+                    reserved=int(b[3]),
+                    priority=int(b[4]),
+                    rating_groups=_groups_from_db(b[5]),
+                    expires_at=_from_db(b[6]),
                 )
             cur.execute(
                 "SELECT r.reservation_id, r.session_id, r.rating_group, r.unit, r.granted, r.created_at, "
@@ -127,8 +142,13 @@ class OracleStore:
                 res = account.reservations.get(r[0])
                 if res is None:
                     res = Reservation(
-                        id=r[0], session_id=r[1], rating_group=int(r[2]), unit=UnitKind(r[3]), granted=int(r[4]),
-                        allocations=[], created_at=_from_db(r[5]) or datetime.now(UTC),
+                        id=r[0],
+                        session_id=r[1],
+                        rating_group=int(r[2]),
+                        unit=UnitKind(r[3]),
+                        granted=int(r[4]),
+                        allocations=[],
+                        created_at=_from_db(r[5]) or datetime.now(UTC),
                         expires_at=_from_db(r[6]) or datetime.now(UTC),
                     )
                     account.reservations[r[0]] = res
@@ -141,7 +161,8 @@ class OracleStore:
             cur.execute(
                 "SELECT subscriber_id, reservation_id FROM reservation "
                 "WHERE status = 'ACTIVE' AND expires_at <= :now ORDER BY expires_at FETCH FIRST :n ROWS ONLY",
-                now=_to_db(now), n=limit,
+                now=_to_db(now),
+                n=limit,
             )
             return [(r[0], r[1]) for r in cur.fetchall()]
 
@@ -155,7 +176,7 @@ class OracleStore:
             with self._conn() as conn, conn.cursor() as cur:
                 cur.execute("SELECT 1 FROM dual")
                 return cur.fetchone() is not None
-        except Exception:  # noqa: BLE001 - readiness must never raise
+        except Exception:
             return False
 
     # ----------------------------------------------------------------------------- write
@@ -175,28 +196,42 @@ class OracleStore:
         cur.execute(
             "UPDATE subscriber SET version = version + 1, status = :st, "
             "updated_at = SYS_EXTRACT_UTC(SYSTIMESTAMP) WHERE subscriber_id = :id AND version = :v",
-            st=account.subscriber.status.value, id=sid, v=expected_version,
+            st=account.subscriber.status.value,
+            id=sid,
+            v=expected_version,
         )
         if cur.rowcount != 1:
             raise ConcurrencyError(f"{sid}: version changed since {expected_version}")
 
         if account.buckets:
             cur.executemany(
-                "MERGE INTO balance_bucket t USING (SELECT :sid subscriber_id, :bid bucket_id FROM dual) s "
+                "MERGE INTO balance_bucket t "
+                "USING (SELECT :sid subscriber_id, :bid bucket_id FROM dual) s "
                 "ON (t.subscriber_id = s.subscriber_id AND t.bucket_id = s.bucket_id) "
-                "WHEN MATCHED THEN UPDATE SET t.amount = :amount, t.reserved = :reserved, t.priority = :prio, "
-                "t.expires_at = :exp "
-                "WHEN NOT MATCHED THEN INSERT (subscriber_id, bucket_id, kind, rating_groups, amount, reserved, "
-                "priority, expires_at) VALUES (:sid, :bid, :kind, :rgs, :amount, :reserved, :prio, :exp)",
+                "WHEN MATCHED THEN UPDATE SET t.amount = :amount, t.reserved = :reserved, "
+                "t.priority = :prio, t.expires_at = :exp "
+                "WHEN NOT MATCHED THEN INSERT "
+                "(subscriber_id, bucket_id, kind, rating_groups, amount, reserved, priority, expires_at) "
+                "VALUES (:sid, :bid, :kind, :rgs, :amount, :reserved, :prio, :exp)",
                 [
-                    {"sid": sid, "bid": b.id, "kind": b.kind.value, "rgs": _groups_to_db(b.rating_groups),
-                     "amount": b.amount, "reserved": b.reserved, "prio": b.priority, "exp": _to_db(b.expires_at)}
+                    {
+                        "sid": sid,
+                        "bid": b.id,
+                        "kind": b.kind.value,
+                        "rgs": _groups_to_db(b.rating_groups),
+                        "amount": b.amount,
+                        "reserved": b.reserved,
+                        "prio": b.priority,
+                        "exp": _to_db(b.expires_at),
+                    }
                     for b in account.buckets.values()
                 ],
             )
 
         # Reservations: diff the ACTIVE rows (locked by the version update above) with the aggregate.
-        cur.execute("SELECT reservation_id FROM reservation WHERE subscriber_id = :id AND status = 'ACTIVE'", id=sid)
+        cur.execute(
+            "SELECT reservation_id FROM reservation WHERE subscriber_id = :id AND status = 'ACTIVE'", id=sid
+        )
         stored = {r[0] for r in cur.fetchall()}
         current = account.reservations
         gone = stored - current.keys()
@@ -205,23 +240,41 @@ class OracleStore:
             status = {"DEBIT": "COMMITTED", "EXPIRY": "EXPIRED"}
             cur.executemany(
                 "UPDATE reservation SET status = :st WHERE reservation_id = :rid AND status = 'ACTIVE'",
-                [{"rid": rid, "st": status.get(closing_reason.get(rid, ""), "RELEASED")} for rid in sorted(gone)],
+                [
+                    {"rid": rid, "st": status.get(closing_reason.get(rid, ""), "RELEASED")}
+                    for rid in sorted(gone)
+                ],
             )
         kept = stored & current.keys()
         if kept:
             cur.executemany(
                 "UPDATE reservation SET granted = :g, expires_at = :exp WHERE reservation_id = :rid",
-                [{"rid": rid, "g": current[rid].granted, "exp": _to_db(current[rid].expires_at)} for rid in sorted(kept)],
+                [
+                    {"rid": rid, "g": current[rid].granted, "exp": _to_db(current[rid].expires_at)}
+                    for rid in sorted(kept)
+                ],
             )
-            cur.executemany("DELETE FROM reservation_alloc WHERE reservation_id = :rid", [{"rid": r} for r in sorted(kept)])
+            cur.executemany(
+                "DELETE FROM reservation_alloc WHERE reservation_id = :rid",
+                [{"rid": r} for r in sorted(kept)],
+            )
         new = current.keys() - stored
         if new:
             cur.executemany(
-                "INSERT INTO reservation (reservation_id, subscriber_id, session_id, rating_group, unit, granted, "
-                "created_at, expires_at, status) VALUES (:rid, :sid, :sess, :rg, :unit, :g, :c, :exp, 'ACTIVE')",
+                "INSERT INTO reservation (reservation_id, subscriber_id, session_id, rating_group, "
+                "unit, granted, created_at, expires_at, status) "
+                "VALUES (:rid, :sid, :sess, :rg, :unit, :g, :c, :exp, 'ACTIVE')",
                 [
-                    {"rid": r.id, "sid": sid, "sess": r.session_id, "rg": r.rating_group, "unit": r.unit.value,
-                     "g": r.granted, "c": _to_db(r.created_at), "exp": _to_db(r.expires_at)}
+                    {
+                        "rid": r.id,
+                        "sid": sid,
+                        "sess": r.session_id,
+                        "rg": r.rating_group,
+                        "unit": r.unit.value,
+                        "g": r.granted,
+                        "c": _to_db(r.created_at),
+                        "exp": _to_db(r.expires_at),
+                    }
                     for r in (current[rid] for rid in sorted(new))
                 ],
             )
@@ -232,19 +285,29 @@ class OracleStore:
         ]
         if allocs:
             cur.executemany(
-                "INSERT INTO reservation_alloc (reservation_id, bucket_id, subscriber_id, units, service_units) "
+                "INSERT INTO reservation_alloc "
+                "(reservation_id, bucket_id, subscriber_id, units, service_units) "
                 "VALUES (:rid, :bid, :sid, :units, :su)",
                 allocs,
             )
 
         if ledger:
             cur.executemany(
-                "INSERT INTO ledger (subscriber_id, session_id, reservation_id, bucket_id, rating_group, delta, "
-                "service_units, reason, created_at) VALUES (:sid, :sess, :rid, :bid, :rg, :delta, :su, :reason, :ts)",
+                "INSERT INTO ledger (subscriber_id, session_id, reservation_id, bucket_id, rating_group, "
+                "delta, service_units, reason, created_at) "
+                "VALUES (:sid, :sess, :rid, :bid, :rg, :delta, :su, :reason, :ts)",
                 [
-                    {"sid": e.subscriber_id, "sess": e.session_id, "rid": e.reservation_id, "bid": e.bucket_id,
-                     "rg": e.rating_group, "delta": e.delta, "su": e.service_units, "reason": e.reason,
-                     "ts": _to_db(e.ts)}
+                    {
+                        "sid": e.subscriber_id,
+                        "sess": e.session_id,
+                        "rid": e.reservation_id,
+                        "bid": e.bucket_id,
+                        "rg": e.rating_group,
+                        "delta": e.delta,
+                        "su": e.service_units,
+                        "reason": e.reason,
+                        "ts": _to_db(e.ts),
+                    }
                     for e in ledger
                 ],
             )
@@ -300,7 +363,7 @@ def schema_main(argv: list[str] | None = None) -> None:
     password = os.environ.get(a.password_env)
     if not password:
         sys.exit(f"environment variable {a.password_env} is empty")
-    import oracledb
+    import oracledb  # noqa: PLC0415 - optional dependency: pip install .[oracle]
 
     with oracledb.connect(user=a.user, password=password, dsn=a.dsn) as conn:
         n = apply_schema(conn, a.dir)

@@ -17,7 +17,7 @@ from typing import Any
 from ocs.diameter import constants as c
 from ocs.diameter.codec import Message
 from ocs.tools.loadgen import summarize
-from ocs.tools.pcap import DiameterPacket, extract_diameter
+from ocs.tools.pcap import extract_diameter
 
 CC_SUFFIX = {1: "I", 2: "U", 3: "T", 4: "E"}
 
@@ -38,7 +38,9 @@ class _Pending:
     retransmit: bool
 
 
-def analyze(path: str | Path, ports: set[int] | None = None, top: int = 5, slow_ms: float = 50.0) -> dict[str, Any]:
+def analyze(
+    path: str | Path, ports: set[int] | None = None, top: int = 5, slow_ms: float = 50.0
+) -> dict[str, Any]:
     packets, stats = extract_diameter(path, ports)
     pending: dict[tuple[frozenset[tuple[str, int]], int], _Pending] = {}
     commands: Counter[str] = Counter()
@@ -70,12 +72,19 @@ def analyze(path: str | Path, ports: set[int] | None = None, top: int = 5, slow_
             continue
         ms = max(0.0, (p.ts - req.ts) * 1000)
         latencies[req.label].append(ms)
-        tx = {"command": req.label, "session_id": req.session_id, "latency_ms": round(ms, 3), "result_code": rc}
+        tx = {
+            "command": req.label,
+            "session_id": req.session_id,
+            "latency_ms": round(ms, 3),
+            "result_code": rc,
+        }
         transactions.append(tx)
         if rc not in (c.ResultCode.SUCCESS, None):
             errors.append(tx)
 
-    duration = (stats.last_ts - stats.first_ts) if stats.first_ts is not None and stats.last_ts is not None else 0.0
+    duration = (
+        (stats.last_ts - stats.first_ts) if stats.first_ts is not None and stats.last_ts is not None else 0.0
+    )
     slow = [t for t in transactions if t["latency_ms"] >= slow_ms]
     return {
         "capture": {
@@ -110,9 +119,11 @@ def analyze(path: str | Path, ports: set[int] | None = None, top: int = 5, slow_
 def render(report: dict[str, Any]) -> str:
     cap, dia = report["capture"], report["diameter"]
     out = [
-        f"capture  {cap['file']}: {cap['packets']} packets, {cap['tcp_segments']} on Diameter ports, {cap['duration_s']}s",
-        f"diameter {dia['messages']} messages ({dia['rate_per_s']}/s), decode errors {dia['decode_errors']}, "
-        f"tcp gaps {dia['tcp_gaps']}, retransmissions {dia['retransmissions']}, unanswered {dia['unanswered']}",
+        f"capture  {cap['file']}: {cap['packets']} packets, "
+        f"{cap['tcp_segments']} on Diameter ports, {cap['duration_s']}s",
+        f"diameter {dia['messages']} messages ({dia['rate_per_s']}/s), "
+        f"decode errors {dia['decode_errors']}, tcp gaps {dia['tcp_gaps']}, "
+        f"retransmissions {dia['retransmissions']}, unanswered {dia['unanswered']}",
         "",
         "commands      " + ", ".join(f"{k}={v}" for k, v in report["commands"].items()),
         "result codes  " + ", ".join(f"{k}={v}" for k, v in report["result_codes"].items()),
@@ -121,7 +132,9 @@ def render(report: dict[str, Any]) -> str:
         f"{'request':<8}{'count':>8}{'p50 ms':>10}{'p95 ms':>10}{'p99 ms':>10}{'max ms':>10}",
     ]
     for name, s in report["latency_ms"].items():
-        out.append(f"{name:<8}{s['count']:>8}{s['p50']:>10.2f}{s['p95']:>10.2f}{s['p99']:>10.2f}{s['max']:>10.2f}")
+        out.append(
+            f"{name:<8}{s['count']:>8}{s['p50']:>10.2f}{s['p95']:>10.2f}{s['p99']:>10.2f}{s['max']:>10.2f}"
+        )
     slow = report["slow_transactions"]
     out.append(f"\nslow (>= {slow['threshold_ms']} ms): {slow['count']}")
     for t in report["slowest"]:

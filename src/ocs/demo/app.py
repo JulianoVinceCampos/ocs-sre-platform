@@ -20,13 +20,14 @@ import os
 import signal
 import time
 from collections import deque
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from ocs import __version__
 from ocs.demo.platform import DemoPlatform, DemoSettings
-from ocs.observability.http import HttpServer, Request, Response
+from ocs.observability.http import Handler, HttpServer, Request, Response
 from ocs.observability.logging import JsonFormatter, setup_logging
 from ocs.sre import vendor_sla
 from ocs.tools import netprobe, oracle_doctor
@@ -49,7 +50,7 @@ class RingHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             self.ring.append(json.loads(self.format(record)))
-        except Exception:  # noqa: BLE001
+        except Exception:
             self.handleError(record)
 
 
@@ -67,8 +68,8 @@ def _int(value: Any, default: int) -> int:
 def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> HttpServer:
     s = HttpServer()
 
-    def route(method: str, pattern: str):  # type: ignore[no-untyped-def]
-        def deco(fn):  # type: ignore[no-untyped-def]
+    def route(method: str, pattern: str) -> Callable[[Handler], Handler]:
+        def deco(fn: Handler) -> Handler:
             s.route(method, pattern, fn)
             return fn
 
@@ -100,7 +101,11 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
         if not path.is_file():
             return Response(404, b"not found")
         ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml", "application/manifest+json"):
+        if ctype.startswith("text/") or ctype in (
+            "application/javascript",
+            "image/svg+xml",
+            "application/manifest+json",
+        ):
             ctype += "; charset=utf-8"
         cache = "public, max-age=31536000, immutable" if _q(req, "v") else "no-cache"
         return Response(200, path.read_bytes(), ctype, {"Cache-Control": cache})
@@ -125,13 +130,23 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
     @route("GET", "/api/info")
     async def info(_: Request) -> Response:
         st = p.settings
-        return Response.json({
-            "version": __version__, "repo_url": st.repo_url, "diameter": st.dra_listen,
-            "admin_ports": {"ocs-a": st.admin_ports[0], "ocs-b": st.admin_ports[1], "dra": st.admin_ports[2]}
-            if st.admin_ports else None,
-            "synthetic_subscribers": st.synthetic, "validity_time": st.validity_time,
-            "uptime_s": round(time.time() - p.started_at),
-        })
+        return Response.json(
+            {
+                "version": __version__,
+                "repo_url": st.repo_url,
+                "diameter": st.dra_listen,
+                "admin_ports": {
+                    "ocs-a": st.admin_ports[0],
+                    "ocs-b": st.admin_ports[1],
+                    "dra": st.admin_ports[2],
+                }
+                if st.admin_ports
+                else None,
+                "synthetic_subscribers": st.synthetic,
+                "validity_time": st.validity_time,
+                "uptime_s": round(time.time() - p.started_at),
+            }
+        )
 
     # ----------------------------------------------------------------------- subscribers
     @route("GET", "/api/subscribers")
@@ -170,8 +185,14 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
     async def sim_open(req: Request) -> Response:
         b = req.json()
         try:
-            return Response.json(await p.sim_open(str(b.get("msisdn", "")), str(b.get("service", "data")),
-                                                  str(b.get("location", "home")), str(b.get("when", "now"))))
+            return Response.json(
+                await p.sim_open(
+                    str(b.get("msisdn", "")),
+                    str(b.get("service", "data")),
+                    str(b.get("location", "home")),
+                    str(b.get("when", "now")),
+                )
+            )
         except ValueError as exc:
             return bad(str(exc))
 
@@ -180,8 +201,13 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
         b = req.json()
         used = b.get("used")
         try:
-            return Response.json(await p.sim_update(str(b.get("session_id", "")), None if used is None else int(used),
-                                                    bool(b.get("terminate"))))
+            return Response.json(
+                await p.sim_update(
+                    str(b.get("session_id", "")),
+                    None if used is None else int(used),
+                    bool(b.get("terminate")),
+                )
+            )
         except KeyError:
             return bad("sessão não encontrada ou encerrada", 404)
 
@@ -193,8 +219,11 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
     async def sim_event(req: Request) -> Response:
         b = req.json()
         try:
-            return Response.json(await p.sim_event(str(b.get("msisdn", "")), str(b.get("action", "sms")),
-                                                   str(b.get("location", "home"))))
+            return Response.json(
+                await p.sim_event(
+                    str(b.get("msisdn", "")), str(b.get("action", "sms")), str(b.get("location", "home"))
+                )
+            )
         except ValueError as exc:
             return bad(str(exc))
 
@@ -205,8 +234,15 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
         if op not in ("create", "update", "release") or (op != "create" and not b.get("ref")):
             return bad("operação inválida")
         try:
-            return Response.json(await p.sim_nchf(str(b.get("msisdn", "")), op, b.get("ref"),
-                                                  max(0, _int(b.get("used"), 0)), _int(b.get("seq"), 0)))
+            return Response.json(
+                await p.sim_nchf(
+                    str(b.get("msisdn", "")),
+                    op,
+                    b.get("ref"),
+                    max(0, _int(b.get("used"), 0)),
+                    _int(b.get("seq"), 0),
+                )
+            )
         except KeyError:
             return bad("assinante não encontrado", 404)
         except RuntimeError as exc:
@@ -217,8 +253,14 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
     async def load_start(req: Request) -> Response:
         b = req.json()
         try:
-            return Response.json(p.start_load(_int(b.get("sessions"), 500), _int(b.get("concurrency"), 20),
-                                              float(b.get("roaming", 0.1)), float(b.get("sms", 0.2))))
+            return Response.json(
+                p.start_load(
+                    _int(b.get("sessions"), 500),
+                    _int(b.get("concurrency"), 20),
+                    float(b.get("roaming", 0.1)),
+                    float(b.get("sms", 0.2)),
+                )
+            )
         except RuntimeError as exc:
             return bad(str(exc), 409)
 
@@ -230,16 +272,25 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
     async def load_pcap(_: Request) -> Response:
         if not p.pcap_path.exists() or p.load_state.get("status") == "running":
             return bad("nenhuma captura disponível", 404)
-        return Response(200, p.pcap_path.read_bytes(), "application/vnd.tcpdump.pcap",
-                        {"Content-Disposition": 'attachment; filename="ocs-gy-loadtest.pcap"'})
+        return Response(
+            200,
+            p.pcap_path.read_bytes(),
+            "application/vnd.tcpdump.pcap",
+            {"Content-Disposition": 'attachment; filename="ocs-gy-loadtest.pcap"'},
+        )
 
     @route("POST", "/api/chaos")
     async def chaos(req: Request) -> Response:
         b = req.json()
         try:
             value = b.get("value")
-            return Response.json(await p.chaos(str(b.get("target", "")), str(b.get("action", "")),
-                                               None if value is None else float(value)))
+            return Response.json(
+                await p.chaos(
+                    str(b.get("target", "")),
+                    str(b.get("action", "")),
+                    None if value is None else float(value),
+                )
+            )
         except KeyError:
             return bad("nó desconhecido", 404)
         except ValueError as exc:
@@ -258,8 +309,15 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
         b = req.json()
         try:
             elapsed = b.get("elapsed_days")
-            return Response.json(p.budget_calc(float(b["objective"]), float(b["good"]), float(b["total"]),
-                                               float(b.get("window_days", 30)), float(elapsed) if elapsed else None))
+            return Response.json(
+                p.budget_calc(
+                    float(b["objective"]),
+                    float(b["good"]),
+                    float(b["total"]),
+                    float(b.get("window_days", 30)),
+                    float(elapsed) if elapsed else None,
+                )
+            )
         except (KeyError, ValueError) as exc:
             return bad(f"parâmetros inválidos: {exc}")
 
@@ -289,12 +347,14 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
             if isinstance(row.get("OLDEST_EXPIRES_AT"), str):
                 row["OLDEST_EXPIRES_AT"] = datetime.fromisoformat(row["OLDEST_EXPIRES_AT"])
         findings = oracle_doctor.diagnose(results, now)
-        return Response.json({
-            "source": snapshot["description"],
-            "captured_at": snapshot["captured_at"],
-            "findings": [f.__dict__ for f in findings],
-            "markdown": oracle_doctor.render_markdown(results, {}, findings, now),
-        })
+        return Response.json(
+            {
+                "source": snapshot["description"],
+                "captured_at": snapshot["captured_at"],
+                "findings": [f.__dict__ for f in findings],
+                "markdown": oracle_doctor.render_markdown(results, {}, findings, now),
+            }
+        )
 
     @route("GET", "/api/netprobe")
     async def probe(req: Request) -> Response:
@@ -309,8 +369,13 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
         key = _q(req, "target", "dra")
         if key not in targets:
             return bad("alvo inválido")
-        result = await netprobe.probe(targets[key], count=_int(_q(req, "count", "5"), 5), timeout=1.5,
-                                      interval=0.05, origin_host="netprobe-console.ocs.lab")
+        result = await netprobe.probe(
+            targets[key],
+            count=_int(_q(req, "count", "5"), 5),
+            timeout=1.5,
+            interval=0.05,
+            origin_host="netprobe-console.ocs.lab",
+        )
         return Response.json({**result.to_dict(), "text": netprobe.render(result)})
 
     @route("GET", r"/api/metrics/(?P<target>ocs-a|ocs-b|dra)")
@@ -335,8 +400,10 @@ async def serve(settings: DemoSettings) -> None:
     examples = Path(os.environ.get("OCS_DEMO_EXAMPLES", "examples"))
     api = build_api(platform, logs, examples)
     server = await api.start(settings.host, settings.port)
-    log.info("console listening", extra={"ctx": {"event": "demo.started", "port": settings.port,
-                                                  "diameter": settings.dra_listen}})
+    log.info(
+        "console listening",
+        extra={"ctx": {"event": "demo.started", "port": settings.port, "diameter": settings.dra_listen}},
+    )
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -350,8 +417,11 @@ async def serve(settings: DemoSettings) -> None:
 def main() -> None:
     setup_logging(os.environ.get("OCS_LOG_LEVEL", "INFO"), "demo")
     settings = DemoSettings.from_env()
-    print(f"ocs-demo {__version__}: console on http://{settings.host}:{settings.port}  Diameter (DRA) "
-          f"{settings.dra_listen}", flush=True)
+    print(
+        f"ocs-demo {__version__}: console on http://{settings.host}:{settings.port}  Diameter (DRA) "
+        f"{settings.dra_listen}",
+        flush=True,
+    )
     asyncio.run(serve(settings))
 
 

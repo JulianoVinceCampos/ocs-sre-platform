@@ -128,7 +128,7 @@ class Gauge(_Metric):
         for key, fn in self._functions.items():
             try:
                 items[key] = float(fn())
-            except Exception:  # noqa: BLE001 - a broken callback must not break the scrape
+            except Exception:
                 items[key] = math.nan
         for key, v in sorted(items.items()):
             yield f"{self.name}{_labels(self.labelnames, key)} {_fmt(v)}"

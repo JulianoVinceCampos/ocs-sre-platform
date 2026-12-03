@@ -6,6 +6,7 @@ OctetString) so that proxies and the pcap analyzer never drop data they do not u
 
 from __future__ import annotations
 
+import builtins
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 
@@ -36,7 +37,7 @@ class AvpDef:
     type: AvpType
     vendor: int = 0
     mandatory: bool = True
-    enum: type[IntEnum] | None = None
+    enum: builtins.type[IntEnum] | None = None  # `type` is a field name in this class
 
 
 T = AvpType

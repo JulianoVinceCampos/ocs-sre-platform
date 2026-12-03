@@ -51,7 +51,9 @@ class OnlineChargingSystem:
             validity_time=validity_time,
             observer=self.observer,
         )
-        self.events = EventCharging(self.abmf, self.rating, store, self.cdr, node=node, clock=clock, observer=self.observer)
+        self.events = EventCharging(
+            self.abmf, self.rating, store, self.cdr, node=node, clock=clock, observer=self.observer
+        )
 
     def charge_session(self, request: ChargingRequest) -> ChargingResult:
         return self.sessions.handle(request)

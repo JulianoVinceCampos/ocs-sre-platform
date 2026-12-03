@@ -48,7 +48,9 @@ class InMemoryStore:
             if current is None:
                 raise AccountNotFound(account.subscriber.id)
             if current.version != expected_version:
-                raise ConcurrencyError(f"{account.subscriber.id}: version {current.version} != {expected_version}")
+                raise ConcurrencyError(
+                    f"{account.subscriber.id}: version {current.version} != {expected_version}"
+                )
             for bucket in account.buckets.values():
                 if bucket.reserved < 0 or bucket.reserved > bucket.amount or bucket.amount < 0:
                     # Same invariant the Oracle CHECK constraint enforces.

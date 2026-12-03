@@ -7,7 +7,7 @@ import copy
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from enum import Enum
+from enum import StrEnum
 
 Clock = Callable[[], datetime]
 
@@ -19,29 +19,33 @@ def utc_now() -> datetime:
 MICROS_PER_UNIT = 1_000_000  # money is integer micro-units of the plan currency (no floats, ever)
 
 
-class UnitKind(str, Enum):
+class UnitKind(StrEnum):
     BYTES = "bytes"
     SECONDS = "seconds"
     EVENTS = "events"
 
 
-class BucketKind(str, Enum):
+class BucketKind(StrEnum):
     MONETARY = "MONETARY"
     DATA = "DATA"
     VOICE = "VOICE"
     SMS = "SMS"
 
 
-ALLOWANCE_FOR_UNIT = {UnitKind.BYTES: BucketKind.DATA, UnitKind.SECONDS: BucketKind.VOICE, UnitKind.EVENTS: BucketKind.SMS}
+ALLOWANCE_FOR_UNIT = {
+    UnitKind.BYTES: BucketKind.DATA,
+    UnitKind.SECONDS: BucketKind.VOICE,
+    UnitKind.EVENTS: BucketKind.SMS,
+}
 
 
-class SubscriberStatus(str, Enum):
+class SubscriberStatus(StrEnum):
     ACTIVE = "ACTIVE"
     SUSPENDED = "SUSPENDED"
     TERMINATED = "TERMINATED"
 
 
-class Outcome(str, Enum):
+class Outcome(StrEnum):
     SUCCESS = "SUCCESS"
     CREDIT_LIMIT_REACHED = "CREDIT_LIMIT_REACHED"
     END_USER_SERVICE_DENIED = "END_USER_SERVICE_DENIED"
@@ -52,14 +56,14 @@ class Outcome(str, Enum):
     INVALID_REQUEST = "INVALID_REQUEST"
 
 
-class RequestType(str, Enum):
+class RequestType(StrEnum):
     INITIAL = "INITIAL"
     UPDATE = "UPDATE"
     TERMINATION = "TERMINATION"
     EVENT = "EVENT"
 
 
-class EventAction(str, Enum):
+class EventAction(StrEnum):
     DIRECT_DEBITING = "DIRECT_DEBITING"
     REFUND_ACCOUNT = "REFUND_ACCOUNT"
     CHECK_BALANCE = "CHECK_BALANCE"
@@ -128,7 +132,9 @@ class Account:
         return copy.deepcopy(self)
 
     def money_available(self, now: datetime) -> int:
-        return sum(b.available for b in self.buckets.values() if b.kind is BucketKind.MONETARY and b.is_valid(now))
+        return sum(
+            b.available for b in self.buckets.values() if b.kind is BucketKind.MONETARY and b.is_valid(now)
+        )
 
 
 @dataclass(frozen=True, slots=True)

@@ -56,7 +56,7 @@ def load_subscribers(path: str | Path, now: datetime) -> list[Account]:
             tariff_plan=s.get("plan", "PRE-PAGO-LAB"),
         )
         buckets = {b["id"]: _bucket(b, now) for b in s.get("buckets", [])}
-        accounts.append(Account(subscriber=sub, buckets={k: v for k, v in buckets.items()}))
+        accounts.append(Account(subscriber=sub, buckets=dict(buckets)))
     return accounts
 
 

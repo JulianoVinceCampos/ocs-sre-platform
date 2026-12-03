@@ -121,10 +121,14 @@ class Dra:
         self.clients: set[PeerConnection] = set()
         self.registry = Registry()
         r = self.registry
-        self.m_requests = r.counter("dra_requests_total", "Requests handled by the DRA", ["upstream", "result"])
+        self.m_requests = r.counter(
+            "dra_requests_total", "Requests handled by the DRA", ["upstream", "result"]
+        )
         self.m_duration = r.histogram("dra_request_duration_seconds", "Request time through the DRA")
         self.m_up = r.gauge("dra_upstream_up", "1 if the upstream OCS connection is open", ["upstream"])
-        self.m_failovers = r.counter("dra_failovers_total", "Requests resent to another OCS after a connection loss")
+        self.m_failovers = r.counter(
+            "dra_failovers_total", "Requests resent to another OCS after a connection loss"
+        )
         self.m_clients = r.gauge("dra_client_connections", "Open client (PCEF/SMF/SMSC) connections")
         self.m_clients.set_function(lambda: sum(1 for cl in self.clients if cl.is_open))
         self._servers: list[asyncio.Server] = []
@@ -143,7 +147,9 @@ class Dra:
         s = self.settings
         host, port = split_hostport(s.listen, 3868)
         self._servers.append(
-            await serve(host, port, self.identity, self.route, watchdog_interval=30.0, connections=self.clients)
+            await serve(
+                host, port, self.identity, self.route, watchdog_interval=30.0, connections=self.clients
+            )
         )
         if s.admin_listen:
             h, p = split_hostport(s.admin_listen, 9300)
@@ -152,8 +158,17 @@ class Dra:
             self._servers.append(await admin.start(h, p))
         await self._reconcile()
         self._tasks.append(asyncio.create_task(self._discovery_loop(), name="dra-discovery"))
-        log.info("dra started", extra={"ctx": {"event": "dra.started", "listen": s.listen, "upstreams": s.upstreams,
-                                               "dns": s.upstream_dns}})
+        log.info(
+            "dra started",
+            extra={
+                "ctx": {
+                    "event": "dra.started",
+                    "listen": s.listen,
+                    "upstreams": s.upstreams,
+                    "dns": s.upstream_dns,
+                }
+            },
+        )
 
     async def stop(self) -> None:
         for task in self._tasks:
@@ -179,7 +194,9 @@ class Dra:
                 self._dns_targets = {(str(info[4][0]), port) for info in infos}
             except OSError as exc:
                 # Serve stale: a DNS hiccup must not tear down healthy Diameter connections.
-                log.warning("dns discovery failed; keeping last known upstreams", extra={"ctx": {"error": str(exc)}})
+                log.warning(
+                    "dns discovery failed; keeping last known upstreams", extra={"ctx": {"error": str(exc)}}
+                )
             targets |= self._dns_targets
         return targets
 
@@ -220,7 +237,12 @@ class Dra:
                     connect_timeout=2.0,
                     tap=self.tap,
                 )
-                up.conn, up.identity, up.connected_since, up.last_error = conn, conn.remote_host, time.time(), ""
+                up.conn, up.identity, up.connected_since, up.last_error = (
+                    conn,
+                    conn.remote_host,
+                    time.time(),
+                    "",
+                )
                 self.m_up.set(1, upstream=up.name)
                 backoff = 0.5
                 await conn.wait_closed()
@@ -251,14 +273,18 @@ class Dra:
     async def _route(self, msg: Message) -> Message:
         if has_loop(msg, self.identity.origin_host):
             return self._error(msg, c.ResultCode.LOOP_DETECTED, "routing loop", "loop")
-        open_peers = {up.identity: up.conn for up in self.upstreams.values() if up.is_open and up.identity and up.conn}
+        open_peers = {
+            up.identity: up.conn for up in self.upstreams.values() if up.is_open and up.identity and up.conn
+        }
         known = {up.identity for up in self.upstreams.values() if up.identity}
         dest = msg.get("Destination-Host")
         pinned = bool(dest and dest in open_peers)
         if pinned:
             candidates = [str(dest)]
         elif dest and dest in known:
-            return self._error(msg, c.ResultCode.UNABLE_TO_DELIVER, f"{dest} unavailable", "no_upstream", str(dest))
+            return self._error(
+                msg, c.ResultCode.UNABLE_TO_DELIVER, f"{dest} unavailable", "no_upstream", str(dest)
+            )
         else:
             candidates = hrw_rank(routing_key(msg), list(open_peers))
         if not candidates:
@@ -287,8 +313,14 @@ class Dra:
                 self.m_failovers.inc()
                 log.warning(
                     "failover to next OCS",
-                    extra={"ctx": {"event": "dra.failover", "from": name, "to": candidates[1],
-                                   "session_id": msg.session_id}},
+                    extra={
+                        "ctx": {
+                            "event": "dra.failover",
+                            "from": name,
+                            "to": candidates[1],
+                            "session_id": msg.session_id,
+                        }
+                    },
                 )
                 continue
             answer.hop_by_hop = msg.hop_by_hop

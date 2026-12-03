@@ -48,7 +48,8 @@ die() {
   exit 2
 }
 
-trap 'rc=$?; printf "%s: unexpected failure (exit %s) at line %s: %s\n" "${SCRIPT_NAME}" "${rc}" "${LINENO}" "${BASH_COMMAND}" >&2; exit 2' ERR
+# "$?" is expanded first, so it still holds the failing command's status.
+trap 'printf "%s: unexpected failure (exit %s) at line %s: %s\n" "${SCRIPT_NAME}" "$?" "${LINENO}" "${BASH_COMMAND}" >&2; exit 2' ERR
 
 # --------------------------------------------------------------------------- arguments
 

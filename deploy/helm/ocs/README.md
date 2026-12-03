@@ -222,7 +222,7 @@ IRSA, CIDR da VPC, CIDRs dos clientes Diameter).
 
 ```bash
 make helm-lint                     # helm lint + values.schema.json
-helm template ocs deploy/helm/ocs -n ocs --set ocs.store=oracle   # falha: dsn/secret ausentes
+helm template ocs deploy/helm/ocs -n ocs --set ocs.store=oracle   # falha: dsn, secret e egressCidrs ausentes
 helm template ocs deploy/helm/ocs -n ocs --set ocs.autoscaling.enabled=true  # falha: store=memory
 ```
 

@@ -39,7 +39,11 @@ RESULT = {
     Outcome.USER_UNKNOWN: "USER_UNKNOWN",
     Outcome.RATING_FAILED: "RATING_FAILED",
 }
-UNIT_FIELD = {UnitKind.BYTES: "totalVolume", UnitKind.SECONDS: "time", UnitKind.EVENTS: "serviceSpecificUnits"}
+UNIT_FIELD = {
+    UnitKind.BYTES: "totalVolume",
+    UnitKind.SECONDS: "time",
+    UnitKind.EVENTS: "serviceSpecificUnits",
+}
 
 
 def _units(container: dict[str, Any] | None) -> int | None:
@@ -92,7 +96,11 @@ class NchfApplication:
     async def _run(self, operation: str, req: Request, rtype: RequestType, ref: str) -> Response:
         started = time.perf_counter()
         body = req.json()
-        resp = await asyncio.to_thread(self._handle, body, rtype, ref) if self.offload else self._handle(body, rtype, ref)
+        resp = (
+            await asyncio.to_thread(self._handle, body, rtype, ref)
+            if self.offload
+            else self._handle(body, rtype, ref)
+        )
         if self.metrics is not None:
             self.metrics.observe_nchf(operation, resp.status, time.perf_counter() - started)
         return resp
@@ -107,11 +115,15 @@ class NchfApplication:
         if result.outcome is Outcome.UNKNOWN_SESSION:
             return Response.problem(404, "Charging data reference not found", "CHARGING_DATA_REF_NOT_FOUND")
         if result.outcome is Outcome.END_USER_SERVICE_DENIED:
-            return Response.problem(403, "Service denied", "END_USER_REQUEST_DENIED", result.error_message or "")
+            return Response.problem(
+                403, "Service denied", "END_USER_REQUEST_DENIED", result.error_message or ""
+            )
         if rtype is RequestType.INITIAL and result.outcome is Outcome.CREDIT_LIMIT_REACHED:
             return Response.problem(403, "Quota limit reached", "QUOTA_LIMIT_REACHED")
         if result.outcome in (Outcome.OUT_OF_SEQUENCE, Outcome.INVALID_REQUEST):
-            return Response.problem(400, "Invalid request", "INVALID_INVOCATION_SEQUENCE", result.error_message or "")
+            return Response.problem(
+                400, "Invalid request", "INVALID_INVOCATION_SEQUENCE", result.error_message or ""
+            )
         if rtype is RequestType.TERMINATION:
             return Response(204)
         payload = self._response(body, result)
@@ -119,7 +131,9 @@ class NchfApplication:
             return Response.json(payload, 201, {"Location": f"{BASE}/{ref}"})
         return Response.json(payload, 200)
 
-    def _request(self, body: dict[str, Any], rtype: RequestType, ref: str, subscriber: str) -> ChargingRequest:
+    def _request(
+        self, body: dict[str, Any], rtype: RequestType, ref: str, subscriber: str
+    ) -> ChargingRequest:
         ts_raw = body.get("invocationTimeStamp")
         timestamp = datetime.fromisoformat(ts_raw.replace("Z", "+00:00")) if ts_raw else self.clock()
         pdu = body.get("pDUSessionChargingInformation", {}).get("pduSessionInformation", {})
@@ -148,7 +162,10 @@ class NchfApplication:
     def _response(self, body: dict[str, Any], result: ChargingResult) -> dict[str, Any]:
         infos = []
         for u in result.units:
-            info: dict[str, Any] = {"ratingGroup": u.rating_group, "resultCode": RESULT.get(u.outcome, "RATING_FAILED")}
+            info: dict[str, Any] = {
+                "ratingGroup": u.rating_group,
+                "resultCode": RESULT.get(u.outcome, "RATING_FAILED"),
+            }
             if u.granted and u.unit is not None:
                 info["grantedUnit"] = {UNIT_FIELD[u.unit]: u.granted}
             if u.validity_time is not None:

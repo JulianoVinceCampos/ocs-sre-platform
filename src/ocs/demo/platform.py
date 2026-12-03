@@ -20,12 +20,12 @@ import os
 import random
 import tempfile
 import time
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from ocs import __version__
 from ocs.charging.cdr import LedgerWriter
@@ -33,7 +33,14 @@ from ocs.charging.models import MICROS_PER_UNIT, BucketKind, SubscriberStatus, u
 from ocs.charging.seed import SYNTHETIC_MSISDN_START, money, provision_memory_store
 from ocs.diameter import constants as c
 from ocs.diameter.codec import Message, avp, to_tree
-from ocs.diameter.peer import LocalIdentity, PeerConnection, PeerError, build_ccr_base, connect, new_session_id
+from ocs.diameter.peer import (
+    LocalIdentity,
+    PeerConnection,
+    PeerError,
+    build_ccr_base,
+    connect,
+    new_session_id,
+)
 from ocs.dra.proxy import Dra, DraSettings
 from ocs.server import OcsNode, OcsSettings
 from ocs.sre import slo as slo_math
@@ -57,12 +64,17 @@ def brl(micros: int | float) -> float:
     return round(micros / MICROS_PER_UNIT, 6)
 
 
+def _largest_first(totals: dict[str, float]) -> list[tuple[str, float]]:
+    """Like Counter.most_common(), for float totals (stable for ties)."""
+    return sorted(totals.items(), key=lambda kv: kv[1], reverse=True)
+
+
 # ---------------------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------------------
 @dataclass
 class DemoSettings:
-    host: str = "0.0.0.0"
+    host: str = "0.0.0.0"  # noqa: S104 - containers listen on all interfaces  # nosec B104
     port: int = 8000
     data_dir: str = field(default_factory=lambda: str(Path(tempfile.gettempdir()) / "ocs-demo"))
     dra_listen: str = "0.0.0.0:3868"
@@ -85,11 +97,11 @@ class DemoSettings:
         ports = tuple(int(p) for p in admin.split(",")) if admin and admin != "off" else None
         defaults = cls()
         return cls(
-            host=env("HOST", "0.0.0.0"),
+            host=env("HOST", defaults.host),
             port=int(env("PORT", "8000")),
             data_dir=env("OCS_DEMO_DATA", defaults.data_dir),
             dra_listen=env("OCS_DEMO_DIAMETER", "0.0.0.0:3868"),
-            admin_ports=ports if ports and len(ports) == 3 else None,  # type: ignore[arg-type]
+            admin_ports=ports if ports and len(ports) == 3 else None,
             tariff_file=env("OCS_TARIFF_FILE", "config/tariffs.toml"),
             subscribers_file=env("OCS_SUBSCRIBERS_FILE", "config/subscribers.toml"),
             synthetic=int(env("OCS_DEMO_SYNTHETIC", "300")),
@@ -103,7 +115,7 @@ class DemoSettings:
 # Edge SLI recorder: one bucket per second, ten minutes of history
 # ---------------------------------------------------------------------------------------
 class _Second:
-    __slots__ = ("t", "count", "bad", "slow", "lat", "seen", "by_node", "by_rc", "revenue")
+    __slots__ = ("bad", "by_node", "by_rc", "count", "lat", "revenue", "seen", "slow", "t")
 
     def __init__(self, t: int) -> None:
         self.t = t
@@ -147,7 +159,7 @@ class EdgeRecorder:
         if len(s.lat) < self.RESERVOIR:
             s.lat.append(ms)
         else:  # reservoir sampling keeps percentiles honest at any rate
-            j = random.randrange(s.seen)  # noqa: S311
+            j = random.randrange(s.seen)
             if j < self.RESERVOIR:
                 s.lat[j] = ms
         s.by_node[node] += 1
@@ -194,14 +206,16 @@ class EdgeRecorder:
         out = []
         for t in range(now - seconds, now):
             b = index.get(t)
-            out.append({
-                "t": t,
-                "tps": b.count if b else 0,
-                "errors": b.bad if b else 0,
-                "slow": b.slow if b else 0,
-                "p99": round(_pct(b.lat, 99), 2) if b and b.lat else None,
-                "revenue": brl(b.revenue) if b else 0.0,
-            })
+            out.append(
+                {
+                    "t": t,
+                    "tps": b.count if b else 0,
+                    "errors": b.bad if b else 0,
+                    "slow": b.slow if b else 0,
+                    "p99": round(_pct(b.lat, 99), 2) if b and b.lat else None,
+                    "revenue": brl(b.revenue) if b else 0.0,
+                }
+            )
         return out
 
 
@@ -211,7 +225,12 @@ class EdgeRecorder:
 SERVICES: dict[str, dict[str, Any]] = {
     "data": {"rg": 100, "unit": "bytes", "context": c.SERVICE_CONTEXT_PS, "label": "Internet"},
     "social": {"rg": 101, "unit": "bytes", "context": c.SERVICE_CONTEXT_PS, "label": "Redes sociais"},
-    "selfcare": {"rg": 999, "unit": "bytes", "context": c.SERVICE_CONTEXT_PS, "label": "App da operadora (zero-rating)"},
+    "selfcare": {
+        "rg": 999,
+        "unit": "bytes",
+        "context": c.SERVICE_CONTEXT_PS,
+        "label": "App da operadora (zero-rating)",
+    },
     "voice": {"rg": 300, "unit": "seconds", "context": c.SERVICE_CONTEXT_IMS, "label": "Voz VoLTE"},
 }
 LOCATIONS = {"home": "00101", "national": "72405", "mercosul": "72201", "world": "310260"}
@@ -251,35 +270,54 @@ class SimSession:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "id": self.id, "msisdn": self.msisdn, "service": self.service, "service_label": self.spec["label"],
-            "rating_group": self.spec["rg"], "unit": self.spec["unit"], "location": self.location,
-            "plmn": LOCATIONS[self.location], "when": self.when, "request_number": self.number,
-            "granted": self.granted, "used_total": self.used_total, "ocs": self.ocs_host,
-            "final_unit": self.final_unit, "closed": self.closed, "steps": len(self.steps),
+            "id": self.id,
+            "msisdn": self.msisdn,
+            "service": self.service,
+            "service_label": self.spec["label"],
+            "rating_group": self.spec["rg"],
+            "unit": self.spec["unit"],
+            "location": self.location,
+            "plmn": LOCATIONS[self.location],
+            "when": self.when,
+            "request_number": self.number,
+            "granted": self.granted,
+            "used_total": self.used_total,
+            "ocs": self.ocs_host,
+            "final_unit": self.final_unit,
+            "closed": self.closed,
+            "steps": len(self.steps),
         }
 
 
 def describe_answer(ans: Message) -> dict[str, Any]:
     rc = ans.result_code
     mscc = ans.find("Multiple-Services-Credit-Control")
-    out: dict[str, Any] = {"result_code": rc, "result": _rc_name(rc), "ocs": ans.get("Origin-Host"),
-                           "error_message": ans.get("Error-Message")}
+    out: dict[str, Any] = {
+        "result_code": rc,
+        "result": _rc_name(rc),
+        "ocs": ans.get("Origin-Host"),
+        "error_message": ans.get("Error-Message"),
+    }
     if mscc is not None:
         gsu = mscc.find("Granted-Service-Unit")
         granted = 0
         if gsu is not None:
-            granted = int(gsu.get("CC-Total-Octets") or gsu.get("CC-Time") or gsu.get("CC-Service-Specific-Units") or 0)
+            granted = int(
+                gsu.get("CC-Total-Octets") or gsu.get("CC-Time") or gsu.get("CC-Service-Specific-Units") or 0
+            )
         mrc = mscc.get("Result-Code")
         ttc = mscc.get("Tariff-Time-Change")
-        out.update({
-            "mscc_result_code": mrc,
-            "mscc_result": _rc_name(mrc),
-            "granted": granted,
-            "validity_time": mscc.get("Validity-Time"),
-            "final_unit": mscc.find("Final-Unit-Indication") is not None,
-            "quota_threshold": mscc.get("Volume-Quota-Threshold") or mscc.get("Time-Quota-Threshold"),
-            "tariff_time_change": ttc.isoformat() if isinstance(ttc, datetime) else None,
-        })
+        out.update(
+            {
+                "mscc_result_code": mrc,
+                "mscc_result": _rc_name(mrc),
+                "granted": granted,
+                "validity_time": mscc.get("Validity-Time"),
+                "final_unit": mscc.find("Final-Unit-Indication") is not None,
+                "quota_threshold": mscc.get("Volume-Quota-Threshold") or mscc.get("Time-Quota-Threshold"),
+                "tariff_time_change": ttc.isoformat() if isinstance(ttc, datetime) else None,
+            }
+        )
     cost = ans.find("Cost-Information")
     if cost is not None:
         uv = cost.find("Unit-Value")
@@ -345,16 +383,24 @@ class DemoPlatform:
                 ),
                 store=self.store,
             )
-            assert node.ocs.cdr is not None
+            if node.ocs.cdr is None:  # every demo node is built with a CDR writer
+                raise RuntimeError("demo OCS node started without a CDR writer")
             self._tee(node.ocs.cdr, self.cdr_ring)
             self._tee_revenue(node)
             self.nodes[name] = node
         self.plan = self.nodes["ocs-a"].plan
         dra_admin = f"0.0.0.0:{settings.admin_ports[2]}" if settings.admin_ports else ""
-        self.dra = Dra(DraSettings(
-            origin_host="dra-1.ocs.lab", listen=settings.dra_listen, admin_listen=dra_admin,
-            upstreams=list(settings.node_listen), discovery_interval=1.0, watchdog_interval=3.0, request_timeout=2.0,
-        ))
+        self.dra = Dra(
+            DraSettings(
+                origin_host="dra-1.ocs.lab",
+                listen=settings.dra_listen,
+                admin_listen=dra_admin,
+                upstreams=list(settings.node_listen),
+                discovery_interval=1.0,
+                watchdog_interval=3.0,
+                request_timeout=2.0,
+            )
+        )
         self._instrument_dra()
         self.pgw = LocalIdentity("pgw-console.client.lab", "client.lab")
 
@@ -388,8 +434,11 @@ class DemoPlatform:
             started = time.perf_counter()
             answer = await original(msg, client)
             if msg.command_code == c.Command.CREDIT_CONTROL:
-                recorder.record(answer.result_code, (time.perf_counter() - started) * 1000,
-                                str(answer.get("Origin-Host") or "dra"))
+                recorder.record(
+                    answer.result_code,
+                    (time.perf_counter() - started) * 1000,
+                    str(answer.get("Origin-Host") or "dra"),
+                )
             return answer
 
         self.dra.route = route  # type: ignore[method-assign]
@@ -434,9 +483,16 @@ class DemoPlatform:
     async def _traffic_loop(self) -> None:
         """Poisson arrivals of short data sessions and SMS over synthetic subscribers."""
         cfg = LoadConfig(
-            target=self.dra_target, updates=2, usage_bytes=1_500_000, sms_ratio=0.2, roaming_ratio=0.1,
-            msisdn_start=SYNTHETIC_MSISDN_START, subscribers=max(1, self.settings.synthetic),
-            origin_host="pgw-bg.client.lab", think_time=self.settings.think_time, timeout=3.0,
+            target=self.dra_target,
+            updates=2,
+            usage_bytes=1_500_000,
+            sms_ratio=0.2,
+            roaming_ratio=0.1,
+            msisdn_start=SYNTHETIC_MSISDN_START,
+            subscribers=max(1, self.settings.synthetic),
+            origin_host="pgw-bg.client.lab",
+            think_time=self.settings.think_time,
+            timeout=3.0,
         )
         gen = LoadGenerator(cfg)
         conn: PeerConnection | None = None
@@ -456,8 +512,12 @@ class DemoPlatform:
                     backoff = min(backoff * 2, 5)
                     continue
             if len(inflight) < 400:
-                msisdn = str(SYNTHETIC_MSISDN_START + random.randrange(self.settings.synthetic))  # noqa: S311
-                coro = gen.sms(conn, msisdn) if random.random() < cfg.sms_ratio else gen.data_session(conn, msisdn)  # noqa: S311
+                msisdn = str(SYNTHETIC_MSISDN_START + random.randrange(self.settings.synthetic))
+                coro = (
+                    gen.sms(conn, msisdn)
+                    if random.random() < cfg.sms_ratio
+                    else gen.data_session(conn, msisdn)
+                )
                 task = asyncio.create_task(coro)
                 inflight.add(task)
                 task.add_done_callback(inflight.discard)
@@ -465,7 +525,7 @@ class DemoPlatform:
                 gen.latencies.clear()
                 gen.codes.clear()
                 last_reset = time.monotonic()
-            await asyncio.sleep(random.expovariate(self.traffic_sps))  # noqa: S311
+            await asyncio.sleep(random.expovariate(self.traffic_sps))
 
     async def _maintenance_loop(self) -> None:
         """Keeps a long-running public demo healthy: recharge drained synthetic subscribers
@@ -491,7 +551,7 @@ class DemoPlatform:
                         if f.stat().st_mtime < cutoff:
                             f.unlink(missing_ok=True)
                 await self._autoheal()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 log.exception("demo maintenance failed")
 
     async def _autoheal(self) -> None:
@@ -499,8 +559,11 @@ class DemoPlatform:
         limit = self.settings.autoheal_s
         if not limit or not self.last_chaos or time.time() - self.last_chaos < limit:
             return
-        broken = [name for name, n in self.nodes.items()
-                  if not n.ready or n.gy.fault_delay or n.gy.fault_error_ratio]
+        broken = [
+            name
+            for name, n in self.nodes.items()
+            if not n.ready or n.gy.fault_delay or n.gy.fault_error_ratio
+        ]
         for name in broken:
             await self.chaos(name, "heal")
         self.last_chaos = 0.0
@@ -511,26 +574,28 @@ class DemoPlatform:
     def overview(self) -> dict[str, Any]:
         w10, w60 = self.recorder.window(10), self.recorder.window(60)
         revenue = sum(n.metrics.charged.total() for n in self.nodes.values())
-        by_zone: Counter[str] = Counter()
-        by_service: Counter[str] = Counter()
+        by_zone: defaultdict[str, float] = defaultdict(float)
+        by_service: defaultdict[str, float] = defaultdict(float)
         for n in self.nodes.values():
             for labels, v in n.metrics.charged.items():
                 by_zone[labels["zone"]] += v
                 by_service[labels["service"]] += v
         nodes = []
         for name, n in self.nodes.items():
-            nodes.append({
-                "name": name,
-                "origin_host": n.settings.origin_host,
-                "up": n.ready,
-                "active_sessions": n.ocs.active_sessions if n.ready else 0,
-                "peers": sum(1 for p in n.peers if p.is_open),
-                "requests": n.metrics.diameter_requests.total(),
-                "cdrs": n.metrics.cdrs.total(),
-                "fault_delay_ms": round(n.gy.fault_delay * 1000),
-                "fault_error_pct": round(n.gy.fault_error_ratio * 100, 1),
-                "admin_port": n.http_ports.get("admin") if n.ready else None,
-            })
+            nodes.append(
+                {
+                    "name": name,
+                    "origin_host": n.settings.origin_host,
+                    "up": n.ready,
+                    "active_sessions": n.ocs.active_sessions if n.ready else 0,
+                    "peers": sum(1 for p in n.peers if p.is_open),
+                    "requests": n.metrics.diameter_requests.total(),
+                    "cdrs": n.metrics.cdrs.total(),
+                    "fault_delay_ms": round(n.gy.fault_delay * 1000),
+                    "fault_error_pct": round(n.gy.fault_error_ratio * 100, 1),
+                    "admin_port": n.http_ports.get("admin") if n.ready else None,
+                }
+            )
         success = 100.0 * (1 - w60["bad"] / w60["count"]) if w60["count"] else 100.0
         return {
             "version": __version__,
@@ -545,13 +610,15 @@ class DemoPlatform:
                 "revenue_brl": brl(revenue),
                 "cdrs": sum(x["cdrs"] for x in nodes),
                 "subscribers": len(self.store),
-                "expired_reservations": sum(n.metrics.reservations_expired.total() for n in self.nodes.values()),
+                "expired_reservations": sum(
+                    n.metrics.reservations_expired.total() for n in self.nodes.values()
+                ),
                 "failovers": self.dra.m_failovers.total(),
             },
             "by_node_60s": w60["by_node"],
             "result_codes_60s": w60["by_result_code"],
-            "revenue_by_zone": {k: brl(v) for k, v in by_zone.most_common()},
-            "revenue_by_service": {k: brl(v) for k, v in by_service.most_common()},
+            "revenue_by_zone": {k: brl(v) for k, v in _largest_first(by_zone)},
+            "revenue_by_service": {k: brl(v) for k, v in _largest_first(by_service)},
             "nodes": nodes,
             "dra": {
                 "origin_host": self.dra.identity.origin_host,
@@ -592,8 +659,11 @@ class DemoPlatform:
         demo = [i for i in ids if not i.startswith(str(SYNTHETIC_MSISDN_START)[:7])]
         rest = [i for i in ids if i not in set(demo)]
         ordered = [i for i in demo + rest if query in i] if query else demo + rest
-        return {"total": len(ids), "matches": len(ordered),
-                "items": [self._account_summary(i) for i in ordered[: max(1, min(limit, 100))]]}
+        return {
+            "total": len(ids),
+            "matches": len(ordered),
+            "items": [self._account_summary(i) for i in ordered[: max(1, min(limit, 100))]],
+        }
 
     def subscriber(self, sid: str) -> dict[str, Any] | None:
         found = self.store.find_subscriber(sid)
@@ -604,28 +674,53 @@ class DemoPlatform:
         now = utc_now()
         buckets = []
         for b in sorted(acct.buckets.values(), key=lambda x: (x.priority, x.id)):
-            buckets.append({
-                "id": b.id, "kind": b.kind.value, "amount": b.amount, "reserved": b.reserved, "available": b.available,
-                "display": _fmt_units(b.kind, b.available), "reserved_display": _fmt_units(b.kind, b.reserved),
-                "rating_groups": sorted(b.rating_groups) if b.rating_groups else None, "priority": b.priority,
-                "expires_at": b.expires_at.isoformat() if b.expires_at else None, "valid": b.is_valid(now),
-            })
+            buckets.append(
+                {
+                    "id": b.id,
+                    "kind": b.kind.value,
+                    "amount": b.amount,
+                    "reserved": b.reserved,
+                    "available": b.available,
+                    "display": _fmt_units(b.kind, b.available),
+                    "reserved_display": _fmt_units(b.kind, b.reserved),
+                    "rating_groups": sorted(b.rating_groups) if b.rating_groups else None,
+                    "priority": b.priority,
+                    "expires_at": b.expires_at.isoformat() if b.expires_at else None,
+                    "valid": b.is_valid(now),
+                }
+            )
         reservations = [
-            {"id": r.id, "session_id": r.session_id, "rating_group": r.rating_group, "unit": r.unit.value,
-             "granted": r.granted, "expires_in_s": round((r.expires_at - now).total_seconds()),
-             "allocations": [{"bucket": a.bucket_id, "units": a.units, "service_units": a.service_units}
-                             for a in r.allocations]}
+            {
+                "id": r.id,
+                "session_id": r.session_id,
+                "rating_group": r.rating_group,
+                "unit": r.unit.value,
+                "granted": r.granted,
+                "expires_in_s": round((r.expires_at - now).total_seconds()),
+                "allocations": [
+                    {"bucket": a.bucket_id, "units": a.units, "service_units": a.service_units}
+                    for a in r.allocations
+                ],
+            }
             for r in acct.reservations.values()
         ]
         ledger = [e for e in reversed(self.ledger_ring) if e.get("subscriber_id") == sid][:40]
         cdrs = [e for e in reversed(self.cdr_ring) if e.get("subscriber_id") == sid][:20]
-        return {**self._account_summary(sid), "version": acct.version, "buckets": buckets,
-                "active_reservations": reservations, "ledger": ledger, "cdrs": cdrs}
+        return {
+            **self._account_summary(sid),
+            "version": acct.version,
+            "buckets": buckets,
+            "active_reservations": reservations,
+            "ledger": ledger,
+            "cdrs": cdrs,
+        }
 
     def topup(self, sid: str, amount_brl: float) -> dict[str, Any]:
         if not 0 < amount_brl <= 500:
             raise ValueError("valor de recarga entre R$ 0,01 e R$ 500,00")
-        new_balance = self.nodes["ocs-a"].ocs.abmf.topup(sid, money(f"{amount_brl:.2f}"), f"console-{int(time.time())}")
+        new_balance = self.nodes["ocs-a"].ocs.abmf.topup(
+            sid, money(f"{amount_brl:.2f}"), f"console-{int(time.time())}"
+        )
         self.event("info", f"recarga de R$ {amount_brl:.2f} para {_mask(sid)}")
         return {"msisdn": sid, "main_balance_brl": brl(new_balance)}
 
@@ -638,17 +733,39 @@ class DemoPlatform:
     def catalog(self) -> dict[str, Any]:
         p = self.plan
         return {
-            "plan": p.id, "currency": p.currency, "timezone": str(p.tz), "home_plmn": p.home_plmn,
+            "plan": p.id,
+            "currency": p.currency,
+            "timezone": str(p.tz),
+            "home_plmn": p.home_plmn,
             "quota_threshold_pct": p.quota_threshold_pct,
-            "zones": [{"id": z.id, "plmns": sorted(z.plmns), "mccs": sorted(z.mccs), "default": z.default} for z in p.zones],
-            "bands": [{"id": b.id, "days": sorted(b.days), "start": b.start.isoformat(), "end": b.end.isoformat(),
-                       "default": b.default} for b in p.bands],
-            "services": [{
-                "id": s.id, "unit": s.unit.value, "rating_groups": sorted(s.rating_groups),
-                "default_grant": s.default_grant, "max_grant": s.max_grant,
-                "initial_increment": s.initial_increment, "increment": s.increment, "price_unit": s.price_unit,
-                "prices": {k: float(v) for k, v in s.prices.items()},
-            } for s in p.services],
+            "zones": [
+                {"id": z.id, "plmns": sorted(z.plmns), "mccs": sorted(z.mccs), "default": z.default}
+                for z in p.zones
+            ],
+            "bands": [
+                {
+                    "id": b.id,
+                    "days": sorted(b.days),
+                    "start": b.start.isoformat(),
+                    "end": b.end.isoformat(),
+                    "default": b.default,
+                }
+                for b in p.bands
+            ],
+            "services": [
+                {
+                    "id": s.id,
+                    "unit": s.unit.value,
+                    "rating_groups": sorted(s.rating_groups),
+                    "default_grant": s.default_grant,
+                    "max_grant": s.max_grant,
+                    "initial_increment": s.initial_increment,
+                    "increment": s.increment,
+                    "price_unit": s.price_unit,
+                    "prices": {k: float(v) for k, v in s.prices.items()},
+                }
+                for s in p.services
+            ],
         }
 
     def cdrs(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -664,7 +781,9 @@ class DemoPlatform:
     def _ccr(self, s: SimSession, rtype: c.CCRequestType, used: int | None, request: bool) -> Message:
         spec = s.spec
         dest = s.ocs_host if rtype is not c.CCRequestType.INITIAL_REQUEST else None
-        msg = build_ccr_base(s.id, self.pgw, "ocs.lab", rtype, s.number, spec["context"], destination_host=dest)
+        msg = build_ccr_base(
+            s.id, self.pgw, "ocs.lab", rtype, s.number, spec["context"], destination_host=dest
+        )
         msg.append(_subscription(s.msisdn))
         ts = _band_instant(s.when, utc_now())
         if ts is not None:
@@ -691,8 +810,14 @@ class DemoPlatform:
             return {"label": label, "error": f"{type(exc).__name__}: {exc}", "request": to_tree(msg)}
         ms = round((time.perf_counter() - started) * 1000, 2)
         info = describe_answer(ans)
-        step = {"label": label, "ms": ms, "request": to_tree(msg), "answer": to_tree(ans), **info,
-                "path": [self.pgw.origin_host, self.dra.identity.origin_host, info["ocs"]]}
+        step = {
+            "label": label,
+            "ms": ms,
+            "request": to_tree(msg),
+            "answer": to_tree(ans),
+            **info,
+            "path": [self.pgw.origin_host, self.dra.identity.origin_host, info["ocs"]],
+        }
         with contextlib.suppress(Exception):
             step["balance"] = self._account_summary(self.store.find_subscriber(msisdn).id)  # type: ignore[union-attr]
         return step
@@ -701,10 +826,15 @@ class DemoPlatform:
         if service not in SERVICES or location not in LOCATIONS or when not in ("now", "peak", "offpeak"):
             raise ValueError("serviço, localização ou horário inválido")
         s = SimSession(new_session_id(self.pgw.origin_host), msisdn, service, location, when)
-        step = await self._exchange("CCR-I", self._ccr(s, c.CCRequestType.INITIAL_REQUEST, None, True), msisdn)
+        step = await self._exchange(
+            "CCR-I", self._ccr(s, c.CCRequestType.INITIAL_REQUEST, None, True), msisdn
+        )
         s.number = 1
         s.steps.append(step)
-        if step.get("result_code") == c.ResultCode.SUCCESS and step.get("mscc_result_code") == c.ResultCode.SUCCESS:
+        if (
+            step.get("result_code") == c.ResultCode.SUCCESS
+            and step.get("mscc_result_code") == c.ResultCode.SUCCESS
+        ):
             s.ocs_host = step["ocs"]
             s.granted = step.get("granted", 0)
             s.final_unit = step.get("final_unit", False)
@@ -742,20 +872,34 @@ class DemoPlatform:
             self.sim_sessions.pop(next(iter(self.sim_sessions)))
 
     async def sim_event(self, msisdn: str, action: str, location: str = "home") -> dict[str, Any]:
-        actions = {"sms": c.RequestedAction.DIRECT_DEBITING, "check": c.RequestedAction.CHECK_BALANCE,
-                   "price": c.RequestedAction.PRICE_ENQUIRY}
+        actions = {
+            "sms": c.RequestedAction.DIRECT_DEBITING,
+            "check": c.RequestedAction.CHECK_BALANCE,
+            "price": c.RequestedAction.PRICE_ENQUIRY,
+        }
         if action not in actions or location not in LOCATIONS:
             raise ValueError("ação ou localização inválida")
         sid = new_session_id("smsc-console.client.lab")
-        msg = build_ccr_base(sid, self.pgw, "ocs.lab", c.CCRequestType.EVENT_REQUEST, 0, c.SERVICE_CONTEXT_SMS)
+        msg = build_ccr_base(
+            sid, self.pgw, "ocs.lab", c.CCRequestType.EVENT_REQUEST, 0, c.SERVICE_CONTEXT_SMS
+        )
         msg.append(_subscription(msisdn))
         msg.add("Requested-Action", actions[action])
-        msg.append(avp("Multiple-Services-Credit-Control", [
-            avp("Requested-Service-Unit", [avp("CC-Service-Specific-Units", 1)]), avp("Rating-Group", 400)]))
+        msg.append(
+            avp(
+                "Multiple-Services-Credit-Control",
+                [
+                    avp("Requested-Service-Unit", [avp("CC-Service-Specific-Units", 1)]),
+                    avp("Rating-Group", 400),
+                ],
+            )
+        )
         msg.append(_ps_info(LOCATIONS[location]))
         return await self._exchange("CCR-E", msg, msisdn)
 
-    async def sim_nchf(self, msisdn: str, operation: str, ref: str | None, used_bytes: int, seq: int) -> dict[str, Any]:
+    async def sim_nchf(
+        self, msisdn: str, operation: str, ref: str | None, used_bytes: int, seq: int
+    ) -> dict[str, Any]:
         """5G SMF -> CHF over HTTP/JSON (TS 32.291), against the real Nchf endpoint of ocs-a."""
         sub = self.store.find_subscriber(msisdn)
         if sub is None:
@@ -785,9 +929,17 @@ class DemoPlatform:
         except json.JSONDecodeError:
             payload = raw.decode(errors="replace")
         location = headers.get("location")
-        return {"operation": operation, "method": "POST", "path": path, "status": status, "ms": ms,
-                "request": body, "response": payload, "location": location,
-                "ref": location.rsplit("/", 1)[-1] if location else ref}
+        return {
+            "operation": operation,
+            "method": "POST",
+            "path": path,
+            "status": status,
+            "ms": ms,
+            "request": body,
+            "response": payload,
+            "location": location,
+            "ref": location.rsplit("/", 1)[-1] if location else ref,
+        }
 
     # ----------------------------------------------------------------------------- load test
     def start_load(self, sessions: int, concurrency: int, roaming: float, sms: float) -> dict[str, Any]:
@@ -797,13 +949,26 @@ class DemoPlatform:
         concurrency = max(1, min(int(concurrency), 100))
         pcap = self.data / "loadtest.pcap"
         cfg = LoadConfig(
-            target=self.dra_target, sessions=sessions, concurrency=concurrency, connections=2, updates=2,
-            usage_bytes=1_000_000, sms_ratio=max(0.0, min(sms, 1.0)), roaming_ratio=max(0.0, min(roaming, 1.0)),
-            msisdn_start=SYNTHETIC_MSISDN_START, subscribers=max(1, self.settings.synthetic), pcap=str(pcap),
+            target=self.dra_target,
+            sessions=sessions,
+            concurrency=concurrency,
+            connections=2,
+            updates=2,
+            usage_bytes=1_000_000,
+            sms_ratio=max(0.0, min(sms, 1.0)),
+            roaming_ratio=max(0.0, min(roaming, 1.0)),
+            msisdn_start=SYNTHETIC_MSISDN_START,
+            subscribers=max(1, self.settings.synthetic),
+            pcap=str(pcap),
             origin_host="pgw-loadtest.client.lab",
         )
-        self.load_state = {"status": "running", "done": 0, "total": sessions, "started": time.time(),
-                           "config": {"sessions": sessions, "concurrency": concurrency, "roaming": roaming, "sms": sms}}
+        self.load_state = {
+            "status": "running",
+            "done": 0,
+            "total": sessions,
+            "started": time.time(),
+            "config": {"sessions": sessions, "concurrency": concurrency, "roaming": roaming, "sms": sms},
+        }
 
         def progress(done: int, total: int) -> None:
             self.load_state.update(done=done, total=total)
@@ -814,9 +979,12 @@ class DemoPlatform:
                 self.load_state.update(status="analyzing", done=report.sessions, report=report.to_dict())
                 analysis = await asyncio.to_thread(analyze, pcap)
                 self.load_state.update(status="done", analysis=analysis, pcap_bytes=pcap.stat().st_size)
-                self.event("load", f"teste de carga: {report.requests} requisições, {report.tps} req/s, "
-                                   f"sucesso {report.success_ratio:.2%}")
-            except Exception as exc:  # noqa: BLE001
+                self.event(
+                    "load",
+                    f"teste de carga: {report.requests} requisições, {report.tps} req/s, "
+                    f"sucesso {report.success_ratio:.2%}",
+                )
+            except Exception as exc:
                 log.exception("load test failed")
                 self.load_state.update(status="failed", error=f"{type(exc).__name__}: {exc}")
 
@@ -849,13 +1017,22 @@ class DemoPlatform:
         elif action == "latency":
             ms = max(0.0, min(float(value or 0), 1500.0))
             node.gy.fault_delay = ms / 1000
-            self.event("chaos", f"{target}: latência injetada de {ms:.0f} ms" if ms else f"{target}: latência normal")
+            self.event(
+                "chaos", f"{target}: latência injetada de {ms:.0f} ms" if ms else f"{target}: latência normal"
+            )
         elif action == "errors":
             pct = max(0.0, min(float(value or 0), 100.0))
             node.gy.fault_error_ratio = pct / 100
-            self.event("chaos", f"{target}: {pct:.0f}% das CCR respondidas com 5012" if pct else f"{target}: erros desligados")
+            self.event(
+                "chaos",
+                f"{target}: {pct:.0f}% das CCR respondidas com 5012"
+                if pct
+                else f"{target}: erros desligados",
+            )
         elif action == "cut":
-            ups = [u for u in self.dra.upstreams.values() if u.identity == node.settings.origin_host and u.conn]
+            ups = [
+                u for u in self.dra.upstreams.values() if u.identity == node.settings.origin_host and u.conn
+            ]
             for up in ups:
                 await up.conn.abort("chaos: TCP connection reset")  # type: ignore[union-attr]
             self.event("chaos", f"conexão TCP DRA→{target} resetada; o DRA reconecta sozinho")
@@ -881,7 +1058,7 @@ class DemoPlatform:
         slo_math.BurnAlert("600s", "60s", 1.0, "ticket"),
     )
     SLOS = (("ccr-availability", 99.95, "bad"), ("ccr-latency", 99.0, "slow"))
-    ALERT_NAMES = {
+    ALERT_NAMES: ClassVar[dict[tuple[str, str], tuple[str, str]]] = {
         ("ccr-availability", "page"): ("OCSAvailabilityBudgetBurnFast", "ocs-slo-burn.md"),
         ("ccr-availability", "ticket"): ("OCSAvailabilityBudgetBurnSlow", "ocs-slo-burn.md"),
         ("ccr-latency", "page"): ("OCSLatencyBudgetBurnFast", "ocs-high-latency.md"),
@@ -894,45 +1071,83 @@ class DemoPlatform:
         out_slos = []
         firing: list[dict[str, Any]] = []
         for name, objective, key in self.SLOS:
-            burns = {w: slo_math.burn_rate(agg[key] / agg["count"], objective) for w, agg in windows.items() if agg["count"]}
+            burns = {
+                w: slo_math.burn_rate(agg[key] / agg["count"], objective)
+                for w, agg in windows.items()
+                if agg["count"]
+            }
             alerts = slo_math.evaluate_burn_alerts(burns, list(self.DEMO_ALERTS))
             total = full["count"]
             budget = slo_math.error_budget(objective, total - full[key], total) if total else None
-            out_slos.append({"slo": name, "objective_pct": objective, "window": "600s",
-                             "sli_pct": budget["sli_pct"] if budget else None,
-                             "budget_remaining": budget["budget_remaining"] if budget else None,
-                             "bad_events": full[key], "total_events": total,
-                             "burn_rates": {k: round(v, 2) for k, v in burns.items()}, "alerts": alerts})
+            out_slos.append(
+                {
+                    "slo": name,
+                    "objective_pct": objective,
+                    "window": "600s",
+                    "sli_pct": budget["sli_pct"] if budget else None,
+                    "budget_remaining": budget["budget_remaining"] if budget else None,
+                    "bad_events": full[key],
+                    "total_events": total,
+                    "burn_rates": {k: round(v, 2) for k, v in burns.items()},
+                    "alerts": alerts,
+                }
+            )
             for a in alerts:
                 if not a["firing"]:
                     continue
                 alert, runbook = self.ALERT_NAMES[(name, a["severity"])]
-                detail = f"burn {_ptbr(a['long_burn'])}× em {a['long']} e {_ptbr(a['short_burn'])}× em {a['short']}"
+                long_part = f"{_ptbr(a['long_burn'])}\u00d7 em {a['long']}"  # \u00d7 = multiplication sign
+                short_part = f"{_ptbr(a['short_burn'])}\u00d7 em {a['short']}"
+                detail = f"burn {long_part} e {short_part}"
                 same = next((f for f in firing if f["alert"] == alert), None)
                 if same:  # two window pairs share one alert name, as in the Prometheus rules
                     same["detail"] += f" · {detail}"
                     continue
-                firing.append({"alert": alert, "severity": a["severity"], "slo": name, "detail": detail,
-                               "runbook": f"{self.settings.repo_url}/blob/main/docs/runbooks/{runbook}"})
+                firing.append(
+                    {
+                        "alert": alert,
+                        "severity": a["severity"],
+                        "slo": name,
+                        "detail": detail,
+                        "runbook": f"{self.settings.repo_url}/blob/main/docs/runbooks/{runbook}",
+                    }
+                )
         # Symptom alerts that do not come from the SLO math.
         rb = f"{self.settings.repo_url}/blob/main/docs/runbooks"
         for name, n in self.nodes.items():
             if not n.ready:
-                firing.append({"alert": "OCSNotReady", "severity": "ticket", "slo": None,
-                               "detail": f"{name} fora do ar", "runbook": f"{rb}/ocs-slo-burn.md"})
+                firing.append(
+                    {
+                        "alert": "OCSNotReady",
+                        "severity": "ticket",
+                        "slo": None,
+                        "detail": f"{name} fora do ar",
+                        "runbook": f"{rb}/ocs-slo-burn.md",
+                    }
+                )
         down = [u for u in self.dra.snapshot() if not u["up"]]
         if down:
             sev = "page" if len(down) == len(self.nodes) else "ticket"
             alert = "DRANoUpstreamAvailable" if sev == "page" else "DRAUpstreamDown"
-            firing.append({"alert": alert, "severity": sev, "slo": None,
-                           "detail": ", ".join(str(u["name"]) for u in down) + " sem conexão Diameter",
-                           "runbook": f"{rb}/diameter-peer-down.md"})
-        return {"note": "janelas comprimidas para a demonstração: 30 dias → 10 min, 1 h → 60 s, 5 min → 5 s; "
-                        "mesma matemática de burn rate multi-janela das regras do Prometheus",
-                "slos": out_slos, "firing": firing}
+            firing.append(
+                {
+                    "alert": alert,
+                    "severity": sev,
+                    "slo": None,
+                    "detail": ", ".join(str(u["name"]) for u in down) + " sem conexão Diameter",
+                    "runbook": f"{rb}/diameter-peer-down.md",
+                }
+            )
+        return {
+            "note": "janelas comprimidas para a demonstração: 30 dias → 10 min, 1 h → 60 s, 5 min → 5 s; "
+            "mesma matemática de burn rate multi-janela das regras do Prometheus",
+            "slos": out_slos,
+            "firing": firing,
+        }
 
-    def budget_calc(self, objective: float, good: float, total: float, window_days: float,
-                    elapsed_days: float | None) -> dict[str, Any]:
+    def budget_calc(
+        self, objective: float, good: float, total: float, window_days: float, elapsed_days: float | None
+    ) -> dict[str, Any]:
         return slo_math.error_budget(objective, good, total, window_days, elapsed_days)
 
 
@@ -975,13 +1190,16 @@ def _fmt_units(kind: BucketKind, amount: int) -> str:
     return f"{amount} SMS"
 
 
-async def _http_post(host: str, port: int, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+async def _http_post(
+    host: str, port: int, path: str, payload: dict[str, Any]
+) -> tuple[int, dict[str, str], bytes]:
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 3)
     try:
         body = json.dumps(payload).encode()
         writer.write(
             f"POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\n"
-            f"Accept: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body
+            f"Accept: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+            + body
         )
         await writer.drain()
         raw = await asyncio.wait_for(reader.read(), 5)
@@ -991,4 +1209,3 @@ async def _http_post(host: str, port: int, path: str, payload: dict[str, Any]) -
     lines = head.decode("latin-1").split("\r\n")
     headers = {k.strip().lower(): v.strip() for k, v in (ln.split(":", 1) for ln in lines[1:] if ":" in ln)}
     return int(lines[0].split()[1]), headers, rest
-

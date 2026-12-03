@@ -3,14 +3,12 @@ import threading
 import time
 import unittest
 from collections import defaultdict
-from datetime import timedelta
 
 from ocs.charging.abmf import Abmf
 from ocs.charging.models import BucketKind, LedgerEntry, Outcome, RatingContext
 from ocs.charging.rating import RatingEngine
 from ocs.charging.seed import provision_memory_store
 from ocs.store.memory import InMemoryStore
-
 from tests.helpers import CONFIG, MIB, MONDAY_PEAK, POOR, RICH, SYNTH0, MutableClock, load_plan
 
 
@@ -112,10 +110,14 @@ class AbmfInvariantTests(unittest.TestCase):
             clock.advance(rng.uniform(0, 5))
             sub = rng.choice(subscribers)
             rg = rng.choice([100, 101, 300, 400, 999])
-            p = rf.rate(rg, RatingContext(timestamp=clock(), serving_plmn=rng.choice([None, "72405", "72201"])))
+            p = rf.rate(
+                rg, RatingContext(timestamp=clock(), serving_plmn=rng.choice([None, "72405", "72201"]))
+            )
             op = rng.random()
             if op < 0.45:
-                res = abmf.reserve(sub, f"s{step}", p, rng.randint(1, 20 * MIB if rg < 300 else 400), rng.randint(5, 60))
+                res = abmf.reserve(
+                    sub, f"s{step}", p, rng.randint(1, 20 * MIB if rg < 300 else 400), rng.randint(5, 60)
+                )
                 if res.reservation:
                     open_res.append((sub, res.reservation.id, rg))
             elif op < 0.75 and open_res:
@@ -153,7 +155,9 @@ class AbmfInvariantTests(unittest.TestCase):
                 self.assertLessEqual(b.reserved, b.amount)
                 self.assertEqual(b.reserved, reserved_by_allocs[b.id], f"{sub}/{b.id} reserved drift")
                 # Conservation: balance now == initial + sum(ledger deltas). No money appears or vanishes.
-                self.assertEqual(b.amount, initial[sub][b.id] + moved[(sub, b.id)], f"{sub}/{b.id} ledger drift")
+                self.assertEqual(
+                    b.amount, initial[sub][b.id] + moved[(sub, b.id)], f"{sub}/{b.id} ledger drift"
+                )
 
 
 class InterleavingStore(InMemoryStore):

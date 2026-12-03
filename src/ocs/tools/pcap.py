@@ -122,7 +122,7 @@ def _pcapng(fh: BinaryIO, first: bytes) -> Iterator[tuple[float, int, bytes]]:
                 val = opts[4 : 4 + olen]
                 if code == 9 and val:  # if_tsresol
                     r = val[0]
-                    resolution = 2.0 ** -(r & 0x7F) if r & 0x80 else 10.0 ** -r
+                    resolution = 2.0 ** -(r & 0x7F) if r & 0x80 else 10.0**-r
                 opts = opts[4 + ((olen + 3) & ~3) :]
             interfaces.append((linktype, resolution))
         elif btype == 6 and len(body) >= 20:  # Enhanced Packet Block
@@ -255,7 +255,9 @@ def _plausible(buf: bytearray, i: int) -> int:
     return length
 
 
-def extract_diameter(path: str | Path, ports: set[int] | None = None, max_pending: int = 256) -> tuple[list[DiameterPacket], ExtractStats]:
+def extract_diameter(
+    path: str | Path, ports: set[int] | None = None, max_pending: int = 256
+) -> tuple[list[DiameterPacket], ExtractStats]:
     ports = ports or {3868}
     stats = ExtractStats()
     streams: dict[tuple[str, int, str, int], _Stream] = {}
@@ -288,7 +290,8 @@ def extract_diameter(path: str | Path, ports: set[int] | None = None, max_pendin
 
 
 def _feed(st: _Stream, seq: int, payload: bytes, max_pending: int) -> None:
-    assert st.next_seq is not None
+    if st.next_seq is None:  # set from the SYN or the first segment of the stream
+        raise RuntimeError("TCP stream fed before its initial sequence number was known")
     delta = (seq - st.next_seq) & 0xFFFFFFFF
     if delta >= 0x80000000:  # segment starts before next_seq: retransmission or overlap
         overlap = (st.next_seq - seq) & 0xFFFFFFFF
@@ -345,7 +348,7 @@ def _drain(st: _Stream, seg: TcpSegment, out: list[DiameterPacket], stats: Extra
 def _checksum(data: bytes) -> int:
     if len(data) % 2:
         data += b"\x00"
-    total = sum(struct.unpack(f">{len(data) // 2}H", data))
+    total: int = sum(struct.unpack(f">{len(data) // 2}H", data))
     while total >> 16:
         total = (total & 0xFFFF) + (total >> 16)
     return ~total & 0xFFFF
@@ -361,7 +364,9 @@ class PcapWriter:
         self._ip_id = 0
         self.frames = 0
 
-    def _frame(self, ts: float, src: str, sport: int, dst: str, dport: int, flags: int, payload: bytes) -> None:
+    def _frame(
+        self, ts: float, src: str, sport: int, dst: str, dport: int, flags: int, payload: bytes
+    ) -> None:
         key, rkey = (src, sport, dst, dport), (dst, dport, src, sport)
         seq = self._seq.get(key, 1000)
         ack = self._seq.get(rkey, 0)

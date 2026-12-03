@@ -23,6 +23,7 @@ env:
   KUBERNETES_VERSION: 1.30.0
   TERRAFORM_VERSION: 1.10.5
   TFLINT_VERSION: v0.54.0
+  GITLEAKS_VERSION: 8.30.1
 
 jobs:
   lint:
@@ -126,24 +127,32 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: python -m pip install -e ".[dev]"
-      - run: bandit -r src -q
+      # -c: bandit only reads [tool.bandit] when pointed at the file.
+      - run: bandit -c pyproject.toml -r src -q
 
   gitleaks:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 0   # a secret deleted in a later commit is still in the history
           persist-credentials: false
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Only required when the repository belongs to an organization.
-          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+      - name: Install gitleaks (checksum verified)
+        run: |
+          set -euo pipefail
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$base/$tarball"
+          curl -fsSLO "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          grep " ${tarball}\$" "gitleaks_${GITLEAKS_VERSION}_checksums.txt" | sha256sum --check --strict
+          tar -xzf "$tarball" gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+      # The CLI scans every commit. gitleaks-action scans <first pushed>^..<last>, which breaks
+      # on a repository's first push (the root commit has no parent).
+      - name: Scan the whole git history
+        run: gitleaks git --redact --verbose --no-banner .
 
   docker:
     name: docker (${{ matrix.variant }})
@@ -204,7 +213,8 @@ jobs:
         if: always()
         run: docker rm -f -v ocs-smoke ocs-smoke-demo >/dev/null 2>&1 || true
       - name: Trivy image scan (fixable CRITICAL/HIGH fail the build)
-        uses: aquasecurity/trivy-action@0.28.0
+        # Pinned by commit SHA: a tag can be moved (and the old un-prefixed 0.x tags are gone).
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.IMAGE }}
           format: table
@@ -247,7 +257,8 @@ jobs:
           helm lint deploy/helm/ocs \
             --set ocs.store=oracle \
             --set ocs.oracle.dsn=oracle.db.svc:1521/FREEPDB1 \
-            --set ocs.oracle.existingSecret=ocs-oracle
+            --set ocs.oracle.existingSecret=ocs-oracle \
+            --set 'ocs.oracle.egressCidrs={10.60.10.0/24}'
       - name: helm template | kubeconform
         run: |
           set -euo pipefail
@@ -262,12 +273,20 @@ jobs:
           echo "--- default values"
           helm template ocs deploy/helm/ocs --namespace ocs \
             --api-versions monitoring.coreos.com/v1 | validate
+          oracle=(--set ocs.store=oracle
+                  --set ocs.oracle.dsn=oracle.db.svc:1521/FREEPDB1
+                  --set ocs.oracle.existingSecret=ocs-oracle)
           echo "--- oracle store"
           helm template ocs deploy/helm/ocs --namespace ocs \
-            --api-versions monitoring.coreos.com/v1 \
-            --set ocs.store=oracle \
-            --set ocs.oracle.dsn=oracle.db.svc:1521/FREEPDB1 \
-            --set ocs.oracle.existingSecret=ocs-oracle | validate
+            --api-versions monitoring.coreos.com/v1 "${oracle[@]}" \
+            --set 'ocs.oracle.egressCidrs={10.60.10.0/24}' | validate
+          # The chart must refuse an Oracle store whose NetworkPolicy would block the database.
+          echo "--- guard: oracle store without egressCidrs is rejected"
+          if err=$(helm template ocs deploy/helm/ocs --namespace ocs "${oracle[@]}" 2>&1 >/dev/null); then
+            echo "::error::chart rendered ocs.store=oracle without ocs.oracle.egressCidrs"
+            exit 1
+          fi
+          grep -q 'requires ocs.oracle.egressCidrs' <<<"$err"
 
   terraform:
     runs-on: ubuntu-24.04
@@ -318,7 +337,7 @@ jobs:
           persist-credentials: false
       # Dockerfile, compose, Helm chart (rendered by Trivy) and Terraform.
       - name: Trivy config scan (SARIF, all findings)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: .
@@ -336,7 +355,7 @@ jobs:
           sarif_file: trivy-iac.sarif
           category: trivy-iac
       - name: Trivy config gate (CRITICAL/HIGH)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: .

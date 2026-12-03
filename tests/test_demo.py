@@ -11,7 +11,6 @@ from pathlib import Path
 from ocs.demo.app import build_api
 from ocs.demo.platform import DemoPlatform, DemoSettings, EdgeRecorder, _writable_dir, is_bad
 from ocs.observability.http import Request
-
 from tests.helpers import CONFIG
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,10 +58,18 @@ class DemoPlatformTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         settings = DemoSettings(
-            host="127.0.0.1", port=0, data_dir=self.tmp.name, dra_listen="127.0.0.1:0",
-            node_listen=(f"127.0.0.1:{free_port()}", f"127.0.0.1:{free_port()}"), nchf_listen="127.0.0.1:0",
-            admin_ports=None, tariff_file=str(CONFIG / "tariffs.toml"),
-            subscribers_file=str(CONFIG / "subscribers.toml"), synthetic=30, traffic_sps=25, think_time=0.05,
+            host="127.0.0.1",
+            port=0,
+            data_dir=self.tmp.name,
+            dra_listen="127.0.0.1:0",
+            node_listen=(f"127.0.0.1:{free_port()}", f"127.0.0.1:{free_port()}"),
+            nchf_listen="127.0.0.1:0",
+            admin_ports=None,
+            tariff_file=str(CONFIG / "tariffs.toml"),
+            subscribers_file=str(CONFIG / "subscribers.toml"),
+            synthetic=30,
+            traffic_sps=25,
+            think_time=0.05,
         )
         self.p = DemoPlatform(settings)
         await self.p.start()
@@ -72,7 +79,9 @@ class DemoPlatformTests(unittest.IsolatedAsyncioTestCase):
         await self.p.stop()
         self.tmp.cleanup()
 
-    async def call(self, method: str, path: str, body: dict | None = None, query: str = "") -> tuple[int, object]:
+    async def call(
+        self, method: str, path: str, body: dict | None = None, query: str = ""
+    ) -> tuple[int, object]:
         from urllib.parse import parse_qs
 
         req = Request(method, path, parse_qs(query), {}, json.dumps(body or {}).encode())
@@ -91,8 +100,9 @@ class DemoPlatformTests(unittest.IsolatedAsyncioTestCase):
     async def test_interactive_data_session_end_to_end(self) -> None:
         before = self.p.subscriber(RICH)
         assert before is not None
-        status, opened = await self.call("POST", "/api/sim/session",
-                                         {"msisdn": RICH, "service": "data", "location": "home", "when": "now"})
+        status, opened = await self.call(
+            "POST", "/api/sim/session", {"msisdn": RICH, "service": "data", "location": "home", "when": "now"}
+        )
         self.assertEqual(status, 200)
         step = opened["step"]  # type: ignore[index]
         self.assertEqual((step["result_code"], step["mscc_result_code"]), (2001, 2001))
@@ -103,7 +113,9 @@ class DemoPlatformTests(unittest.IsolatedAsyncioTestCase):
 
         _, upd = await self.call("POST", "/api/sim/update", {"session_id": sid, "used": 4_000_000})
         self.assertEqual(upd["step"]["result_code"], 2001)  # type: ignore[index]
-        _, term = await self.call("POST", "/api/sim/update", {"session_id": sid, "used": 1_000, "terminate": True})
+        _, term = await self.call(
+            "POST", "/api/sim/update", {"session_id": sid, "used": 1_000, "terminate": True}
+        )
         self.assertTrue(term["session"]["closed"])  # type: ignore[index]
 
         after = self.p.subscriber(RICH)
@@ -119,7 +131,9 @@ class DemoPlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(broke["session"]["closed"])  # type: ignore[index]
         _, sms = await self.call("POST", "/api/sim/event", {"msisdn": RICH, "action": "sms"})
         self.assertEqual(sms["result_code"], 2001)  # type: ignore[index]
-        _, price = await self.call("POST", "/api/sim/event", {"msisdn": RICH, "action": "price", "location": "world"})
+        _, price = await self.call(
+            "POST", "/api/sim/event", {"msisdn": RICH, "action": "price", "location": "world"}
+        )
         self.assertAlmostEqual(price["cost_brl"], 1.49)  # type: ignore[index]
         status, top = await self.call("POST", f"/api/subscribers/{BROKE}/topup", {"amount": 10})
         self.assertEqual((status, top["main_balance_brl"]), (200, 10.0))  # type: ignore[index]
@@ -128,14 +142,22 @@ class DemoPlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(denied["step"]["result_code"], 4010)  # type: ignore[index]
 
     async def test_nchf_flow(self) -> None:
-        _, created = await self.call("POST", "/api/sim/nchf", {"msisdn": RICH, "operation": "create", "seq": 0})
+        _, created = await self.call(
+            "POST", "/api/sim/nchf", {"msisdn": RICH, "operation": "create", "seq": 0}
+        )
         self.assertEqual(created["status"], 201)  # type: ignore[index]
         ref = created["ref"]  # type: ignore[index]
-        _, upd = await self.call("POST", "/api/sim/nchf", {"msisdn": RICH, "operation": "update", "ref": ref,
-                                                          "used": 2_000_000, "seq": 1})
+        _, upd = await self.call(
+            "POST",
+            "/api/sim/nchf",
+            {"msisdn": RICH, "operation": "update", "ref": ref, "used": 2_000_000, "seq": 1},
+        )
         self.assertEqual(upd["status"], 200)  # type: ignore[index]
-        _, rel = await self.call("POST", "/api/sim/nchf", {"msisdn": RICH, "operation": "release", "ref": ref,
-                                                          "used": 100, "seq": 2})
+        _, rel = await self.call(
+            "POST",
+            "/api/sim/nchf",
+            {"msisdn": RICH, "operation": "release", "ref": ref, "used": 100, "seq": 2},
+        )
         self.assertEqual(rel["status"], 204)  # type: ignore[index]
 
     async def test_background_traffic_chaos_and_slo(self) -> None:

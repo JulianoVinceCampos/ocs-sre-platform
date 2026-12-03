@@ -71,7 +71,9 @@ class EventCharging:
         subscriber = self.store.find_subscriber(req.subscriber_key)
         if subscriber is None:
             self.observer.on_outcome("user_unknown")
-            return EventResult(Outcome.USER_UNKNOWN, currency=currency, error_message="subscriber not provisioned")
+            return EventResult(
+                Outcome.USER_UNKNOWN, currency=currency, error_message="subscriber not provisioned"
+            )
         try:
             pricing = self.rating.rate(req.rating_group, req.context)
         except RatingError as exc:
@@ -80,7 +82,9 @@ class EventCharging:
         units = req.units or pricing.default_grant
 
         if req.action is EventAction.PRICE_ENQUIRY:
-            return EventResult(Outcome.SUCCESS, unit=pricing.unit, cost_micros=pricing.cost(units), currency=currency)
+            return EventResult(
+                Outcome.SUCCESS, unit=pricing.unit, cost_micros=pricing.cost(units), currency=currency
+            )
         if req.action is EventAction.CHECK_BALANCE:
             enough = self.abmf.can_afford(subscriber.id, pricing, units)
             return EventResult(Outcome.SUCCESS, unit=pricing.unit, enough_credit=enough, currency=currency)
@@ -88,21 +92,38 @@ class EventCharging:
             micros = pricing.cost(units)
             self.abmf.refund(subscriber.id, req.session_id, req.rating_group, micros)
             self._cdr(req, subscriber.id, pricing.service, pricing.zone, units, -micros, "REFUND")
-            return EventResult(Outcome.SUCCESS, granted=units, unit=pricing.unit, cost_micros=micros, currency=currency)
+            return EventResult(
+                Outcome.SUCCESS, granted=units, unit=pricing.unit, cost_micros=micros, currency=currency
+            )
 
         if subscriber.status is not SubscriberStatus.ACTIVE:
             self.observer.on_outcome("service_denied")
-            return EventResult(Outcome.END_USER_SERVICE_DENIED, currency=currency, error_message=subscriber.status.value)
+            return EventResult(
+                Outcome.END_USER_SERVICE_DENIED, currency=currency, error_message=subscriber.status.value
+            )
         debit = self.abmf.direct_debit(subscriber.id, req.session_id, pricing, units)
         if debit.units_covered < units:
             self.observer.on_outcome("credit_limit_reached")
             return EventResult(Outcome.CREDIT_LIMIT_REACHED, unit=pricing.unit, currency=currency)
         self.observer.on_outcome("granted")
         self.observer.on_charge(pricing.service, pricing.zone, debit.charged_micros, units, pricing.unit)
-        self._cdr(req, subscriber.id, pricing.service, pricing.zone, units, debit.charged_micros, "NORMAL",
-                  allowance=debit.allowance_units, money=debit.money_units)
+        self._cdr(
+            req,
+            subscriber.id,
+            pricing.service,
+            pricing.zone,
+            units,
+            debit.charged_micros,
+            "NORMAL",
+            allowance=debit.allowance_units,
+            money=debit.money_units,
+        )
         return EventResult(
-            Outcome.SUCCESS, granted=units, unit=pricing.unit, cost_micros=debit.charged_micros, currency=currency
+            Outcome.SUCCESS,
+            granted=units,
+            unit=pricing.unit,
+            cost_micros=debit.charged_micros,
+            currency=currency,
         )
 
     def _cdr(
@@ -147,4 +168,3 @@ class EventCharging:
                 }
             )
         self.observer.on_cdr(cause)
-

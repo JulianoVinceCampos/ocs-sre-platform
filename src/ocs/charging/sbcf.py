@@ -167,7 +167,9 @@ class SessionCharging:
         if expired:
             self.observer.on_expired(len(expired))
         closed = 0
-        for session in [s for s in list(self._sessions.values()) if s.last_activity + self.idle_timeout < now]:
+        for session in [
+            s for s in list(self._sessions.values()) if s.last_activity + self.idle_timeout < now
+        ]:
             with session.lock:
                 if session.session_id not in self._sessions:
                     continue
@@ -191,7 +193,9 @@ class SessionCharging:
             return ChargingResult(Outcome.USER_UNKNOWN, error_message="subscriber not provisioned")
         if subscriber.status is not SubscriberStatus.ACTIVE:
             self.observer.on_outcome("service_denied")
-            return ChargingResult(Outcome.END_USER_SERVICE_DENIED, error_message=f"subscriber {subscriber.status.value}")
+            return ChargingResult(
+                Outcome.END_USER_SERVICE_DENIED, error_message=f"subscriber {subscriber.status.value}"
+            )
 
         now = self.clock()
         session = Session(
@@ -248,14 +252,18 @@ class SessionCharging:
 
             if terminating or not unit_req.request_units:
                 if not terminating:
-                    results.append(UnitResult(unit_req.rating_group, unit_req.service_id, Outcome.SUCCESS, pricing.unit))
+                    results.append(
+                        UnitResult(unit_req.rating_group, unit_req.service_id, Outcome.SUCCESS, pricing.unit)
+                    )
                 continue
             results.append(self._reserve(session, group, pricing, unit_req))
 
         if not results or any(r.outcome is Outcome.SUCCESS for r in results):
             top = Outcome.SUCCESS
         else:
-            top = results[0].outcome if len({r.outcome for r in results}) == 1 else Outcome.CREDIT_LIMIT_REACHED
+            top = (
+                results[0].outcome if len({r.outcome for r in results}) == 1 else Outcome.CREDIT_LIMIT_REACHED
+            )
         return ChargingResult(top, results)
 
     def _report_usage(self, session: Session, group: GroupState, pricing: Pricing, used: int) -> None:
@@ -274,12 +282,16 @@ class SessionCharging:
         group.allowance_units += debit.allowance_units
         group.charged_micros += debit.charged_micros
         if debit.units_covered or debit.charged_micros:
-            self.observer.on_charge(pricing.service, pricing.zone, debit.charged_micros, debit.units_covered, pricing.unit)
+            self.observer.on_charge(
+                pricing.service, pricing.zone, debit.charged_micros, debit.units_covered, pricing.unit
+            )
         if debit.overusage:
             group.overusage += debit.overusage
             self.observer.on_overusage(pricing.service, debit.overusage)
 
-    def _reserve(self, session: Session, group: GroupState, pricing: Pricing, unit_req: UnitRequest) -> UnitResult:
+    def _reserve(
+        self, session: Session, group: GroupState, pricing: Pricing, unit_req: UnitRequest
+    ) -> UnitResult:
         requested = min(unit_req.requested or pricing.default_grant, pricing.max_grant)
         validity = self._validity(pricing)
         res = self.abmf.reserve(
@@ -294,8 +306,14 @@ class SessionCharging:
             self.observer.on_outcome(OUTCOME_METRIC.get(res.outcome, "credit_limit_reached"))
             log.info(
                 "credit limit reached",
-                extra={"ctx": {"event": "credit.limit_reached", "session_id": session.session_id,
-                               "subscriber": session.subscriber_id, "rating_group": group.rating_group}},
+                extra={
+                    "ctx": {
+                        "event": "credit.limit_reached",
+                        "session_id": session.session_id,
+                        "subscriber": session.subscriber_id,
+                        "rating_group": group.rating_group,
+                    }
+                },
             )
             return UnitResult(group.rating_group, unit_req.service_id, res.outcome, pricing.unit)
         group.reservation_id = res.reservation.id

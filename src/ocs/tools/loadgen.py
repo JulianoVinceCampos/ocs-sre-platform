@@ -20,7 +20,14 @@ from typing import Any
 
 from ocs.diameter import constants as c
 from ocs.diameter.codec import Message, avp
-from ocs.diameter.peer import LocalIdentity, PeerConnection, PeerError, build_ccr_base, connect, new_session_id
+from ocs.diameter.peer import (
+    LocalIdentity,
+    PeerConnection,
+    PeerError,
+    build_ccr_base,
+    connect,
+    new_session_id,
+)
 from ocs.server import split_hostport
 from ocs.tools.pcap import PcapWriter
 
@@ -121,7 +128,10 @@ class _Tap:
 def _subscription(msisdn: str) -> Any:
     return avp(
         "Subscription-Id",
-        [avp("Subscription-Id-Type", c.SubscriptionIdType.END_USER_E164), avp("Subscription-Id-Data", msisdn)],
+        [
+            avp("Subscription-Id-Type", c.SubscriptionIdType.END_USER_E164),
+            avp("Subscription-Id-Data", msisdn),
+        ],
     )
 
 
@@ -171,8 +181,12 @@ class LoadGenerator:
         plmn = self._plmn()
         rg = self.rng.choice([100, 100, 100, 101])
 
-        def ccr(rtype: c.CCRequestType, number: int, used: int | None, request: bool, dest: str | None) -> Message:
-            msg = build_ccr_base(sid, self.identity, cfg.destination_realm, rtype, number, destination_host=dest)
+        def ccr(
+            rtype: c.CCRequestType, number: int, used: int | None, request: bool, dest: str | None
+        ) -> Message:
+            msg = build_ccr_base(
+                sid, self.identity, cfg.destination_realm, rtype, number, destination_host=dest
+            )
             msg.append(_subscription(msisdn))
             msg.add("Multiple-Services-Indicator", 1)
             children = []
@@ -199,14 +213,18 @@ class LoadGenerator:
                 break
             await self._think()
             used = min(granted, max(1, int(cfg.usage_bytes * self.rng.uniform(0.5, 1.5))))
-            ans = await self._request(conn, ccr(c.CCRequestType.UPDATE_REQUEST, number, used, True, ocs_host), "CCR-U")
+            ans = await self._request(
+                conn, ccr(c.CCRequestType.UPDATE_REQUEST, number, used, True, ocs_host), "CCR-U"
+            )
             number += 1
             if ans is None:
                 return
             granted, final = self._grant(ans)
         await self._think()
         used = min(granted, max(1, int(cfg.usage_bytes * self.rng.uniform(0.1, 1.0)))) if granted else 0
-        await self._request(conn, ccr(c.CCRequestType.TERMINATION_REQUEST, number, used, False, ocs_host), "CCR-T")
+        await self._request(
+            conn, ccr(c.CCRequestType.TERMINATION_REQUEST, number, used, False, ocs_host), "CCR-T"
+        )
 
     async def _think(self) -> None:
         """Time between usage reports: keeps sessions (and their reservations) open like real UEs."""
@@ -228,14 +246,22 @@ class LoadGenerator:
     async def sms(self, conn: PeerConnection, msisdn: str) -> None:
         sid = new_session_id(self.cfg.origin_host.replace("pgw", "smsc"))
         msg = build_ccr_base(
-            sid, self.identity, self.cfg.destination_realm, c.CCRequestType.EVENT_REQUEST, 0, c.SERVICE_CONTEXT_SMS
+            sid,
+            self.identity,
+            self.cfg.destination_realm,
+            c.CCRequestType.EVENT_REQUEST,
+            0,
+            c.SERVICE_CONTEXT_SMS,
         )
         msg.append(_subscription(msisdn))
         msg.add("Requested-Action", c.RequestedAction.DIRECT_DEBITING)
         msg.append(
             avp(
                 "Multiple-Services-Credit-Control",
-                [avp("Requested-Service-Unit", [avp("CC-Service-Specific-Units", 1)]), avp("Rating-Group", 400)],
+                [
+                    avp("Requested-Service-Unit", [avp("CC-Service-Specific-Units", 1)]),
+                    avp("Rating-Group", 400),
+                ],
             )
         )
         msg.append(_ps_info(self._plmn()))
@@ -302,7 +328,9 @@ def render_report(r: LoadReport) -> str:
         f"{'request':<8}{'count':>8}{'p50 ms':>10}{'p95 ms':>10}{'p99 ms':>10}{'max ms':>10}",
     ]
     for name, s in r.latency_ms.items():
-        lines.append(f"{name:<8}{s['count']:>8}{s['p50']:>10.2f}{s['p95']:>10.2f}{s['p99']:>10.2f}{s['max']:>10.2f}")
+        lines.append(
+            f"{name:<8}{s['count']:>8}{s['p50']:>10.2f}{s['p95']:>10.2f}{s['p99']:>10.2f}{s['max']:>10.2f}"
+        )
     lines.append("")
     lines.append("result codes: " + ", ".join(f"{k}={v}" for k, v in r.result_codes.items()))
     if r.pcap:

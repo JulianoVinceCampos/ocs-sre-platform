@@ -12,7 +12,6 @@ from ocs.charging.models import (
     RequestType,
     UnitRequest,
 )
-
 from tests.helpers import (
     BROKE,
     MIB,
@@ -26,7 +25,7 @@ from tests.helpers import (
     make_ocs,
 )
 
-I, U, T = RequestType.INITIAL, RequestType.UPDATE, RequestType.TERMINATION
+I, U, T = RequestType.INITIAL, RequestType.UPDATE, RequestType.TERMINATION  # noqa: E741 - CCR-I/U/T
 
 
 class DataSessionTests(unittest.TestCase):
@@ -139,7 +138,9 @@ class DataSessionTests(unittest.TestCase):
         r = self.ocs.charge_session(
             ccr("s1", SYNTH0, T, 1, [UnitRequest(999, used=100 * MIB, request_units=False)], now)
         )
-        self.assertEqual(self.store.load(SYNTH0).buckets["main"].amount, 20_000_000)  # zero-rated, others released
+        self.assertEqual(
+            self.store.load(SYNTH0).buckets["main"].amount, 20_000_000
+        )  # zero-rated, others released
 
     def test_validity_capped_at_tariff_change(self) -> None:
         before_switch = datetime(2026, 11, 30, 22, 59, tzinfo=UTC)  # 19:59 local
@@ -153,7 +154,9 @@ class DataSessionTests(unittest.TestCase):
         now = self.clock()
         self.ocs.charge_session(ccr("call", SYNTH0, I, 0, [UnitRequest(300)], now))
         self.ocs.charge_session(ccr("call", SYNTH0, U, 1, [UnitRequest(300, used=20)], now))
-        self.ocs.charge_session(ccr("call", SYNTH0, T, 2, [UnitRequest(300, used=20, request_units=False)], now))
+        self.ocs.charge_session(
+            ccr("call", SYNTH0, T, 2, [UnitRequest(300, used=20, request_units=False)], now)
+        )
         # 40 s at 30/6 = 42 s billed at R$ 0.99/min = R$ 0.693 (not 2 x 30 s = R$ 0.99)
         self.assertEqual(self.store.load(SYNTH0).buckets["main"].amount, 20_000_000 - 693_000)
         [cdr] = self.cdrs()
@@ -199,8 +202,12 @@ class EventChargingTests(unittest.TestCase):
 
     def test_balance_check_price_enquiry_and_refund(self) -> None:
         self.assertTrue(self.ocs.charge_event(self.event(SYNTH0, EventAction.CHECK_BALANCE)).enough_credit)
-        self.assertFalse(self.ocs.charge_event(self.event(BROKE, EventAction.CHECK_BALANCE, sid="c2")).enough_credit)
-        self.assertEqual(self.ocs.charge_event(self.event(BROKE, EventAction.PRICE_ENQUIRY, sid="p")).cost_micros, 390_000)
+        self.assertFalse(
+            self.ocs.charge_event(self.event(BROKE, EventAction.CHECK_BALANCE, sid="c2")).enough_credit
+        )
+        self.assertEqual(
+            self.ocs.charge_event(self.event(BROKE, EventAction.PRICE_ENQUIRY, sid="p")).cost_micros, 390_000
+        )
         self.ocs.charge_event(self.event(BROKE, EventAction.REFUND_ACCOUNT, sid="r"))
         self.assertEqual(self.store.load(BROKE).buckets["main"].amount, 390_000)
 

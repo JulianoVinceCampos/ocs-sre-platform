@@ -74,8 +74,9 @@ def burn_rate(error_ratio: float, objective: float) -> float:
     return error_ratio / allowed if allowed > 0 else float("inf")
 
 
-def error_budget(objective: float, good: float, total: float, window_days: float = 30,
-                 elapsed_days: float | None = None) -> dict[str, Any]:
+def error_budget(
+    objective: float, good: float, total: float, window_days: float = 30, elapsed_days: float | None = None
+) -> dict[str, Any]:
     """Budget accounting for counts observed so far in the window.
 
     ``elapsed_days`` (how far into the window the counts go) enables the projection: at the
@@ -102,21 +103,30 @@ def error_budget(objective: float, good: float, total: float, window_days: float
         allowed_bad = allowed_ratio * projected_total
         consumed = bad / allowed_bad if allowed_bad else (0.0 if bad == 0 else float("inf"))
         bad_per_day = bad / elapsed_days
-        out.update({
-            "elapsed_days": elapsed_days,
-            "allowed_bad_events": allowed_bad,
-            "budget_consumed": consumed,
-            "budget_remaining": 1 - consumed,
-            "bad_events_left": allowed_bad - bad,
-            "days_to_exhaustion": ((allowed_bad - bad) / bad_per_day) if bad_per_day > 0 and allowed_bad > bad
-            else (0.0 if allowed_bad <= bad else None),
-        })
+        out.update(
+            {
+                "elapsed_days": elapsed_days,
+                "allowed_bad_events": allowed_bad,
+                "budget_consumed": consumed,
+                "budget_remaining": 1 - consumed,
+                "bad_events_left": allowed_bad - bad,
+                "days_to_exhaustion": ((allowed_bad - bad) / bad_per_day)
+                if bad_per_day > 0 and allowed_bad > bad
+                else (0.0 if allowed_bad <= bad else None),
+            }
+        )
     else:
         # Without elapsed time the window total is unknown: budget is relative to what was seen.
         allowed_bad = allowed_ratio * total
         consumed = bad / allowed_bad if allowed_bad else 0.0
-        out.update({"allowed_bad_events": allowed_bad, "budget_consumed": consumed, "budget_remaining": 1 - consumed,
-                    "bad_events_left": allowed_bad - bad})
+        out.update(
+            {
+                "allowed_bad_events": allowed_bad,
+                "budget_consumed": consumed,
+                "budget_remaining": 1 - consumed,
+                "bad_events_left": allowed_bad - bad,
+            }
+        )
     return out
 
 
@@ -138,9 +148,13 @@ Query = Callable[[str], float | None]
 
 
 def prometheus_query(base_url: str, timeout: float = 10.0) -> Query:
+    if urllib.parse.urlsplit(base_url).scheme not in ("http", "https"):
+        raise ValueError(f"--prometheus must be an http(s) URL, got {base_url!r}")
+
     def run(expr: str) -> float | None:
         url = base_url.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode({"query": expr})
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 - URL given by the operator
+        # Scheme checked above; the host is the operator's own Prometheus.
+        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310  # nosec B310
             body = json.load(resp)
         if body.get("status") != "success":
             raise RuntimeError(f"Prometheus error: {body.get('error')}")
@@ -174,15 +188,17 @@ def evaluate(config: SloConfig, query: Query) -> list[dict[str, Any]]:
             if ratio is not None:
                 burns[w] = burn_rate(ratio, spec.objective)
         remaining = None if full is None else 1 - full / spec.allowed_error_ratio
-        report.append({
-            "slo": spec.name,
-            "objective_pct": spec.objective,
-            "window_days": spec.window_days,
-            "sli_pct": None if full is None else 100 * (1 - full),
-            "budget_remaining": remaining,
-            "burn_rates": burns,
-            "alerts": evaluate_burn_alerts(burns, config.burn_alerts),
-        })
+        report.append(
+            {
+                "slo": spec.name,
+                "objective_pct": spec.objective,
+                "window_days": spec.window_days,
+                "sli_pct": None if full is None else 100 * (1 - full),
+                "budget_remaining": remaining,
+                "burn_rates": burns,
+                "alerts": evaluate_burn_alerts(burns, config.burn_alerts),
+            }
+        )
     return report
 
 
@@ -191,7 +207,9 @@ def gate(report: list[dict[str, Any]], *, min_budget: float = 0.0, max_burn: flo
     reasons = []
     for r in report:
         if r["budget_remaining"] is not None and r["budget_remaining"] < min_budget:
-            reasons.append(f"{r['slo']}: error budget remaining {r['budget_remaining']:.1%} < {min_budget:.1%}")
+            reasons.append(
+                f"{r['slo']}: error budget remaining {r['budget_remaining']:.1%} < {min_budget:.1%}"
+            )
         fast = max(r["burn_rates"].values(), default=0.0)
         if fast >= max_burn:
             reasons.append(f"{r['slo']}: burning budget at {fast:.1f}x (>= {max_burn}x)")
@@ -205,7 +223,10 @@ def render(report: list[dict[str, Any]]) -> str:
     for r in report:
         sli = "n/a" if r["sli_pct"] is None else f"{r['sli_pct']:.4f}%"
         rem = "n/a" if r["budget_remaining"] is None else f"{r['budget_remaining']:.1%}"
-        lines.append(f"{r['slo']}: SLI {sli} (objective {r['objective_pct']}% / {r['window_days']}d), budget left {rem}")
+        lines.append(
+            f"{r['slo']}: SLI {sli} (objective {r['objective_pct']}% / {r['window_days']}d), "
+            f"budget left {rem}"
+        )
         burns = ", ".join(f"{w}={b:.2f}x" for w, b in sorted(r["burn_rates"].items()))
         lines.append(f"  burn rates: {burns or 'no traffic'}")
         for a in r["alerts"]:

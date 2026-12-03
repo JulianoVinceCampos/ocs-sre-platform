@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from ocs.charging.models import Account, LedgerEntry, Subscriber
+if TYPE_CHECKING:
+    # Type-only: importing ocs.charging here would close the cycle
+    # ocs.store -> ocs.charging -> abmf -> ocs.store.base (e.g. `ocs-oracle-schema`).
+    from ocs.charging.models import Account, LedgerEntry, Subscriber
 
-LedgerSink = Callable[[list[LedgerEntry]], None]
+LedgerSink = Callable[[list["LedgerEntry"]], None]
 
 
 class ConcurrencyError(Exception):

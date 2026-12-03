@@ -174,7 +174,9 @@ class PeerConnection:
     async def start(self, cer_timeout: float = 5.0) -> None:
         self._tasks.append(asyncio.create_task(self._read_loop(), name=f"diameter-read-{self.label}"))
         if self.initiator:
-            cer = _capabilities(Message.request(c.Command.CAPABILITIES_EXCHANGE, proxiable=False), self.identity)
+            cer = _capabilities(
+                Message.request(c.Command.CAPABILITIES_EXCHANGE, proxiable=False), self.identity
+            )
             try:
                 cea = await self.request(cer, timeout=cer_timeout, allow_before_open=True)
             except (TimeoutError, PeerError) as exc:
@@ -192,7 +194,9 @@ class PeerConnection:
     async def wait_closed(self) -> None:
         await self._closed.wait()
 
-    async def close(self, cause: c.DisconnectCause = c.DisconnectCause.REBOOTING, timeout: float = 2.0) -> None:
+    async def close(
+        self, cause: c.DisconnectCause = c.DisconnectCause.REBOOTING, timeout: float = 2.0
+    ) -> None:
         """Graceful close: DPR/DPA, then tear down the transport."""
         if self.state is PeerState.OPEN:
             self.state = PeerState.CLOSING
@@ -337,7 +341,8 @@ class PeerConnection:
         task.add_done_callback(self._inflight.discard)
 
     async def _dispatch(self, msg: Message) -> None:
-        assert self.handler is not None
+        if self.handler is None:  # installed before the read loop starts
+            raise RuntimeError("request received before a handler was installed")
         try:
             answer = await self.handler(msg, self)
         except Exception:

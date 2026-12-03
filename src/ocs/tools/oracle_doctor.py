@@ -39,8 +39,7 @@ QUERIES = (
 DIAG_PACK_ONLY = {"wait_events_ash"}
 
 SYSTEM_EVENT_SQL = (
-    "SELECT event, wait_class, total_waits, time_waited_micro FROM v$system_event "
-    "WHERE wait_class <> 'Idle'"
+    "SELECT event, wait_class, total_waits, time_waited_micro FROM v$system_event WHERE wait_class <> 'Idle'"
 )
 
 # Wait event -> (probable cause, action). Matched by prefix.
@@ -130,18 +129,38 @@ def check_top_sql(rows: Rows, *, slow_ms: float = 20.0, gets_per_exec: float = 1
         ela, gets = _f(r.get("ELAPSED_MS_PER_EXEC")), _f(r.get("BUFFER_GETS_PER_EXEC"))
         rows_per = _f(r.get("ROWS_PER_EXEC"))
         if gets >= gets_per_exec and rows_per < 100:
-            out.append(Finding("CRITICAL", "SQL", f"{sql_id}: {gets:,.0f} buffer gets per execution for {rows_per:.0f} rows",
-                               text, "likely full scan or wrong index: compare with DBMS_XPLAN.DISPLAY_CURSOR "
-                               f"('{sql_id}') and add/fix the index"))
+            out.append(
+                Finding(
+                    "CRITICAL",
+                    "SQL",
+                    f"{sql_id}: {gets:,.0f} buffer gets per execution for {rows_per:.0f} rows",
+                    text,
+                    "likely full scan or wrong index: compare with DBMS_XPLAN.DISPLAY_CURSOR "
+                    f"('{sql_id}') and add/fix the index",
+                )
+            )
         elif ela >= slow_ms:
-            out.append(Finding("WARNING", "SQL", f"{sql_id}: {ela:.1f} ms per execution", text,
-                               "on the CCR path the whole request budget is 50 ms; check the plan and waits of "
-                               "this cursor (v$sql_monitor or ASH filtered by sql_id)"))
+            out.append(
+                Finding(
+                    "WARNING",
+                    "SQL",
+                    f"{sql_id}: {ela:.1f} ms per execution",
+                    text,
+                    "on the CCR path the whole request budget is 50 ms; check the plan and waits of "
+                    "this cursor (v$sql_monitor or ASH filtered by sql_id)",
+                )
+            )
     for sql_id, hashes in plans.items():
         if len(hashes) > 1:
-            out.append(Finding("WARNING", "SQL", f"{sql_id}: {len(hashes)} execution plans in the cursor cache",
-                               "plan instability (bind peeking / statistics change)",
-                               "compare plans; if the good one is known, fix it with a SQL Plan Baseline"))
+            out.append(
+                Finding(
+                    "WARNING",
+                    "SQL",
+                    f"{sql_id}: {len(hashes)} execution plans in the cursor cache",
+                    "plan instability (bind peeking / statistics change)",
+                    "compare plans; if the good one is known, fix it with a SQL Plan Baseline",
+                )
+            )
     return out
 
 
@@ -154,7 +173,10 @@ def check_waits(rows: Rows) -> list[Finding]:
             continue
         advice = _playbook(event)
         severity = "CRITICAL" if pct >= 40 and event != "CPU" else "WARNING"
-        cause, action = advice or ("no playbook entry for this event", "check Oracle documentation for the event")
+        cause, action = advice or (
+            "no playbook entry for this event",
+            "check Oracle documentation for the event",
+        )
         out.append(Finding(severity, "Waits", f"{event}: {pct:.1f}% of DB time", cause, action))
     return out
 
@@ -168,15 +190,19 @@ def check_blocking(rows: Rows, *, max_wait_s: float = 5.0) -> list[Finding]:
     worst = max(_f(r.get("SECONDS_IN_WAIT")) for r in waiters)
     for root in roots:
         n = sum(1 for w in waiters if str(w.get("BLOCKING_SESSION")) == str(root.get("SID")))
-        out.append(Finding(
-            "CRITICAL" if worst >= max_wait_s else "WARNING",
-            "Locks",
-            f"SID {root.get('SID')},{root.get('SERIAL')} ({root.get('USERNAME')}) blocks {n} session(s), "
-            f"worst wait {worst:.0f} s",
-            f"object {root.get('OBJECT_NAME')}, blocker event {root.get('EVENT')}, sql_id {root.get('SQL_ID')}",
-            "if the blocker is idle in a transaction ('SQL*Net message from client'), its client hung "
-            "mid-transaction: kill it (ALTER SYSTEM KILL SESSION 'sid,serial#' IMMEDIATE) and fix the client",
-        ))
+        out.append(
+            Finding(
+                "CRITICAL" if worst >= max_wait_s else "WARNING",
+                "Locks",
+                f"SID {root.get('SID')},{root.get('SERIAL')} ({root.get('USERNAME')}) "
+                f"blocks {n} session(s), worst wait {worst:.0f} s",
+                f"object {root.get('OBJECT_NAME')}, blocker event {root.get('EVENT')}, "
+                f"sql_id {root.get('SQL_ID')}",
+                "if the blocker is idle in a transaction ('SQL*Net message from client'), "
+                "its client hung mid-transaction: kill it "
+                "(ALTER SYSTEM KILL SESSION 'sid,serial#' IMMEDIATE) and fix the client",
+            )
+        )
     return out
 
 
@@ -191,7 +217,9 @@ def check_log_file_sync(rows: Rows, *, max_ms: float = 5.0) -> list[Finding]:
         else:
             cause = f"LGWR writes fast ({write or 0:.1f} ms) but commits wait: CPU starvation or commit storm"
             action = "check host CPU/run queue and commits per second vs CCR rate"
-        out.append(Finding("WARNING", "Redo", f"log file sync average {sync:.1f} ms (> {max_ms} ms)", cause, action))
+        out.append(
+            Finding("WARNING", "Redo", f"log file sync average {sync:.1f} ms (> {max_ms} ms)", cause, action)
+        )
     return out
 
 
@@ -200,9 +228,15 @@ def check_hot_segments(rows: Rows) -> list[Finding]:
     for r in rows:
         stat, value = str(r.get("STATISTIC_NAME")), _f(r.get("VALUE"))
         if stat in ("row lock waits", "ITL waits", "buffer busy waits") and value > 0:
-            out.append(Finding("INFO", "Segments", f"{r.get('OWNER')}.{r.get('OBJECT_NAME')}: {value:,.0f} {stat}",
-                               "segment under contention",
-                               "raise INITRANS for ITL waits; for row lock waits look for hot subscribers"))
+            out.append(
+                Finding(
+                    "INFO",
+                    "Segments",
+                    f"{r.get('OWNER')}.{r.get('OBJECT_NAME')}: {value:,.0f} {stat}",
+                    "segment under contention",
+                    "raise INITRANS for ITL waits; for row lock waits look for hot subscribers",
+                )
+            )
     return out[:5]
 
 
@@ -211,16 +245,23 @@ def check_tablespaces(rows: Rows, *, warn: float = 85.0, crit: float = 92.0) -> 
     for r in rows:
         pct = _f(r.get("USED_PCT"))
         if pct >= warn:
-            out.append(Finding("CRITICAL" if pct >= crit else "WARNING", "Space",
-                               f"tablespace {r.get('TABLESPACE_NAME')} at {pct:.1f}% "
-                               f"({_f(r.get('USED_MB')):,.0f} of {_f(r.get('MAX_MB')):,.0f} MB)",
-                               "ledger and cdr grow every day (interval partitions)",
-                               "add a datafile or extend autoextend MAXSIZE; drop/archive old partitions "
-                               "past the retention period"))
+            out.append(
+                Finding(
+                    "CRITICAL" if pct >= crit else "WARNING",
+                    "Space",
+                    f"tablespace {r.get('TABLESPACE_NAME')} at {pct:.1f}% "
+                    f"({_f(r.get('USED_MB')):,.0f} of {_f(r.get('MAX_MB')):,.0f} MB)",
+                    "ledger and cdr grow every day (interval partitions)",
+                    "add a datafile or extend autoextend MAXSIZE; drop/archive old partitions "
+                    "past the retention period",
+                )
+            )
     return out
 
 
-def check_stale_reservations(rows: Rows, now: datetime, *, grace: timedelta = timedelta(minutes=5)) -> list[Finding]:
+def check_stale_reservations(
+    rows: Rows, now: datetime, *, grace: timedelta = timedelta(minutes=5)
+) -> list[Finding]:
     out: list[Finding] = []
     for r in rows:
         if str(r.get("STATUS")) != "ACTIVE":
@@ -230,13 +271,17 @@ def check_stale_reservations(rows: Rows, now: datetime, *, grace: timedelta = ti
             oldest = oldest if oldest.tzinfo else oldest.replace(tzinfo=UTC)
             if oldest < now - grace:
                 late = now - oldest
-                out.append(Finding(
-                    "CRITICAL", "ABMF",
-                    f"{int(_f(r.get('CNT')))} reservations still ACTIVE, oldest expired {late.total_seconds() / 60:.0f} min ago",
-                    "the expiry job is not running: reserved balance is locked away from subscribers",
-                    "check USER_SCHEDULER_JOB_RUN_DETAILS for job OCS_HOUSEKEEPING (enabled? failing?), "
-                    "then run EXEC abmf_pkg.run_housekeeping once and re-enable the job",
-                ))
+                out.append(
+                    Finding(
+                        "CRITICAL",
+                        "ABMF",
+                        f"{int(_f(r.get('CNT')))} reservations still ACTIVE, "
+                        f"oldest expired {late.total_seconds() / 60:.0f} min ago",
+                        "the expiry job is not running: reserved balance is locked away from subscribers",
+                        "check USER_SCHEDULER_JOB_RUN_DETAILS for job OCS_HOUSEKEEPING (enabled? failing?), "
+                        "then run EXEC abmf_pkg.run_housekeeping once and re-enable the job",
+                    )
+                )
     return out
 
 
@@ -279,8 +324,14 @@ def system_event_delta(conn: Any, seconds: float, sleep: Any = time.sleep) -> Ro
     return [{**d, "PCT": 100 * d["WAITED"] / total} for d in deltas]
 
 
-def collect(conn: Any, directory: str | Path, *, diag_pack: bool = True, sample_seconds: float = 10.0,
-            sleep: Any = time.sleep) -> tuple[dict[str, Rows], dict[str, str]]:
+def collect(
+    conn: Any,
+    directory: str | Path,
+    *,
+    diag_pack: bool = True,
+    sample_seconds: float = 10.0,
+    sleep: Any = time.sleep,
+) -> tuple[dict[str, Rows], dict[str, str]]:
     results: dict[str, Rows] = {}
     errors: dict[str, str] = {}
     for name in QUERIES:
@@ -290,12 +341,12 @@ def collect(conn: Any, directory: str | Path, *, diag_pack: bool = True, sample_
         try:
             statements = split_statements(path.read_text(encoding="utf-8"))
             results[name] = run_query(conn, statements[0])
-        except Exception as exc:  # noqa: BLE001 - one failing view must not stop the report
+        except Exception as exc:
             errors[name] = f"{type(exc).__name__}: {exc}"
     if not diag_pack:
         try:
             results["system_event_delta"] = system_event_delta(conn, sample_seconds, sleep)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             errors["system_event_delta"] = f"{type(exc).__name__}: {exc}"
     return results, errors
 
@@ -311,15 +362,20 @@ def _table(rows: Rows, limit: int = 10) -> list[str]:
     return [*lines, ""]
 
 
-def render_markdown(results: dict[str, Rows], errors: dict[str, str], findings: list[Finding], now: datetime) -> str:
+def render_markdown(
+    results: dict[str, Rows], errors: dict[str, str], findings: list[Finding], now: datetime
+) -> str:
     icon = {"CRITICAL": "🔴", "WARNING": "🟠", "INFO": "🔵"}
     out = [f"# Oracle doctor - {now:%Y-%m-%d %H:%M} UTC", ""]
     out += ["## Achados", ""]
     if not findings:
         out += ["Nenhum achado acima dos limiares.", ""]
     for f in findings:
-        out += [f"- {icon[f.severity]} **{f.severity}** [{f.area}] {f.title}",
-                f"  - causa provável: {f.detail}", f"  - ação: {f.action}"]
+        out += [
+            f"- {icon[f.severity]} **{f.severity}** [{f.area}] {f.title}",
+            f"  - causa provável: {f.detail}",
+            f"  - ação: {f.action}",
+        ]
     out.append("")
     for name, rows in results.items():
         out += [f"## {name}", "", *_table(rows)]
@@ -329,19 +385,23 @@ def render_markdown(results: dict[str, Rows], errors: dict[str, str], findings: 
 
 
 def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(prog="ocs-oracle-doctor", description="Oracle performance triage for the OCS schema")
+    p = argparse.ArgumentParser(
+        prog="ocs-oracle-doctor", description="Oracle performance triage for the OCS schema"
+    )
     p.add_argument("--dsn", required=True)
     p.add_argument("--user", required=True)
     p.add_argument("--password-env", default="OCS_ORACLE_PASSWORD")
     p.add_argument("--dir", default="db/oracle/troubleshooting")
-    p.add_argument("--no-diag-pack", action="store_true", help="do not query ASH (no Diagnostics Pack license)")
+    p.add_argument(
+        "--no-diag-pack", action="store_true", help="do not query ASH (no Diagnostics Pack license)"
+    )
     p.add_argument("--sample-seconds", type=float, default=10.0)
     p.add_argument("--out", help="write the Markdown report to this file")
     a = p.parse_args(argv)
     password = os.environ.get(a.password_env)
     if not password:
         sys.exit(f"environment variable {a.password_env} is empty")
-    import oracledb
+    import oracledb  # noqa: PLC0415 - optional dependency: pip install .[oracle]
 
     now = datetime.now(UTC)
     with oracledb.connect(user=a.user, password=password, dsn=a.dsn) as conn:

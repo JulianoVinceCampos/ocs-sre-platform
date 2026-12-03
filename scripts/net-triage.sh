@@ -292,7 +292,7 @@ check_pmtu() {
 
   local largest_ok=0 smallest_fail=0
   for size in "${sizes[@]}"; do
-    if out=$(ping ${fam[@]+"${fam[@]}"} -n -c 2 -i 0.2 -W "$TIMEOUT_S" -M do -s "$size" "$TARGET_IP" 2>&1); then
+    if out=$(ping ${fam[@]+"${fam[@]}"} -n -c 2 -i 0.2 -W "$TIMEOUT_S" -M "do" -s "$size" "$TARGET_IP" 2>&1); then
       ok "$((size + hdr))-byte packets pass unfragmented"
       if ((size > largest_ok)); then largest_ok=$size; fi
     else

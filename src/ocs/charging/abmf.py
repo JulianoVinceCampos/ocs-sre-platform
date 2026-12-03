@@ -145,7 +145,9 @@ class Abmf:
                     (
                         b
                         for b in account.buckets.values()
-                        if b.kind is BucketKind.MONETARY and b.applies_to(pricing.rating_group) and b.is_valid(now)
+                        if b.kind is BucketKind.MONETARY
+                        and b.applies_to(pricing.rating_group)
+                        and b.is_valid(now)
                     ),
                     key=lambda b: b.priority,
                 )
@@ -158,7 +160,9 @@ class Abmf:
                         break
                     take = min(wallet.available, left)
                     if take > 0:
-                        allocations.append(Allocation(wallet.id, take, money_units if left == money_micros else 0))
+                        allocations.append(
+                            Allocation(wallet.id, take, money_units if left == money_micros else 0)
+                        )
                         left -= take
         return _Plan(allocations, allowance_units, money_units, money_micros)
 
@@ -180,9 +184,7 @@ class Abmf:
         cumulative_money_units: int,
         partial_ok: bool,
     ) -> DebitResult:
-        plan = self._plan(
-            account, pricing, used, now, cumulative_money_units=cumulative_money_units
-        )
+        plan = self._plan(account, pricing, used, now, cumulative_money_units=cumulative_money_units)
         result = DebitResult(
             units_covered=plan.units,
             allowance_units=plan.allowance_units,
@@ -224,9 +226,7 @@ class Abmf:
     ) -> ReserveResult:
         def op(account: Account) -> tuple[ReserveResult, list[LedgerEntry]]:
             now = self.clock()
-            plan = self._plan(
-                account, pricing, requested, now, cumulative_money_units=cumulative_money_units
-            )
+            plan = self._plan(account, pricing, requested, now, cumulative_money_units=cumulative_money_units)
             if plan.units == 0:
                 return ReserveResult(Outcome.CREDIT_LIMIT_REACHED), []
             for alloc in plan.allocations:
@@ -320,7 +320,8 @@ class Abmf:
     def refund(self, subscriber_id: str, session_id: str, rating_group: int, micros: int) -> int:
         def op(account: Account) -> tuple[int, list[LedgerEntry]]:
             wallets = sorted(
-                (b for b in account.buckets.values() if b.kind is BucketKind.MONETARY), key=lambda b: b.priority
+                (b for b in account.buckets.values() if b.kind is BucketKind.MONETARY),
+                key=lambda b: b.priority,
             )
             if not wallets or micros <= 0:
                 return 0, []
@@ -349,7 +350,8 @@ class Abmf:
 
         def op(account: Account) -> tuple[int, list[LedgerEntry]]:
             wallets = sorted(
-                (b for b in account.buckets.values() if b.kind is BucketKind.MONETARY), key=lambda b: b.priority
+                (b for b in account.buckets.values() if b.kind is BucketKind.MONETARY),
+                key=lambda b: b.priority,
             )
             if wallets:
                 main = wallets[-1]
@@ -385,7 +387,9 @@ class Abmf:
         expired: list[Reservation] = []
         for subscriber_id, reservation_id in self.store.expired_reservations(now, limit):
 
-            def op(account: Account, rid: str = reservation_id) -> tuple[Reservation | None, list[LedgerEntry]]:
+            def op(
+                account: Account, rid: str = reservation_id
+            ) -> tuple[Reservation | None, list[LedgerEntry]]:
                 res = account.reservations.get(rid)
                 if res is None or res.expires_at > now:
                     return None, []

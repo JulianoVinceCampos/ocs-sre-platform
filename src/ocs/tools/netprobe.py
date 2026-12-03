@@ -121,8 +121,15 @@ async def tcp_connect(
         return f"unreachable: {exc.strerror or exc}", (time.perf_counter() - started) * 1000, None
 
 
-async def probe(target: str, *, count: int = 5, timeout: float = 3.0, interval: float = 0.2,
-                origin_host: str = "netprobe.ocs.lab", origin_realm: str = "ocs.lab") -> ProbeResult:
+async def probe(
+    target: str,
+    *,
+    count: int = 5,
+    timeout: float = 3.0,
+    interval: float = 0.2,
+    origin_host: str = "netprobe.ocs.lab",
+    origin_realm: str = "ocs.lab",
+) -> ProbeResult:
     host, port = split_hostport(target, 3868)
     result = ProbeResult(target=f"{host}:{port}")
 
@@ -150,8 +157,9 @@ async def probe(target: str, *, count: int = 5, timeout: float = 3.0, interval: 
             result.verdict = "TCP: connection refused (RST) - host is up, nothing listening on the port"
         else:
             result.exit_code = EXIT_FILTERED
-            result.verdict = ("TCP: no answer to SYN - dropped by firewall/security group/NACL, "
-                              "or no route to host")
+            result.verdict = (
+                "TCP: no answer to SYN - dropped by firewall/security group/NACL, or no route to host"
+            )
         return result
 
     reader, writer = streams
@@ -159,7 +167,9 @@ async def probe(target: str, *, count: int = 5, timeout: float = 3.0, interval: 
     if sock is not None:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     identity = LocalIdentity(origin_host, origin_realm)
-    conn = PeerConnection(reader, writer, identity, initiator=True, watchdog_interval=3600, request_timeout=timeout)
+    conn = PeerConnection(
+        reader, writer, identity, initiator=True, watchdog_interval=3600, request_timeout=timeout
+    )
 
     # L7: capabilities exchange ---------------------------------------------------------
     started = time.perf_counter()
@@ -213,16 +223,22 @@ def render(r: ProbeResult) -> str:
     for t in r.tcp:
         lines.append(f"  [L4] TCP      {t['address']}: {t['status']} ({t['ms']:.1f} ms)")
     if r.cea:
-        lines.append(f"  [L7] CER/CEA  {r.cea['ms']:.1f} ms, peer {r.cea['origin_host']} "
-                     f"realm {r.cea['origin_realm']} apps {r.cea['applications']}")
+        lines.append(
+            f"  [L7] CER/CEA  {r.cea['ms']:.1f} ms, peer {r.cea['origin_host']} "
+            f"realm {r.cea['origin_realm']} apps {r.cea['applications']}"
+        )
     if "dwr_summary_ms" in d:
         s = d["dwr_summary_ms"]
-        lines.append(f"  [L7] DWR/DWA  {len(r.dwr_rtt_ms)} ok, {r.dwr_lost} lost; min {s['min']} avg {s['avg']} "
-                     f"max {s['max']} jitter {s['jitter']} ms")
+        lines.append(
+            f"  [L7] DWR/DWA  {len(r.dwr_rtt_ms)} ok, {r.dwr_lost} lost; min {s['min']} avg {s['avg']} "
+            f"max {s['max']} jitter {s['jitter']} ms"
+        )
     if r.tcp_info:
         t = r.tcp_info
-        lines.append(f"  [kernel] srtt {t['rtt_ms']} ms rttvar {t['rttvar_ms']} ms, retrans {t['total_retrans']}, "
-                     f"mss {t['snd_mss']}, cwnd {t['snd_cwnd']}, pmtu {t['pmtu']}")
+        lines.append(
+            f"  [kernel] srtt {t['rtt_ms']} ms rttvar {t['rttvar_ms']} ms, retrans {t['total_retrans']}, "
+            f"mss {t['snd_mss']}, cwnd {t['snd_cwnd']}, pmtu {t['pmtu']}"
+        )
     lines.append(f"  verdict: {r.verdict} (exit {r.exit_code})")
     return "\n".join(lines)
 
@@ -236,8 +252,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--origin-realm", default="ocs.lab")
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
-    result = asyncio.run(probe(a.target, count=a.count, timeout=a.timeout,
-                               origin_host=a.origin_host, origin_realm=a.origin_realm))
+    result = asyncio.run(
+        probe(
+            a.target, count=a.count, timeout=a.timeout, origin_host=a.origin_host, origin_realm=a.origin_realm
+        )
+    )
     print(json.dumps(result.to_dict(), indent=2) if a.json else render(result))
     raise SystemExit(result.exit_code)
 

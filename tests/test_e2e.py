@@ -18,7 +18,6 @@ from ocs.store.memory import InMemoryStore
 from ocs.tools.diameter_pcap import analyze
 from ocs.tools.loadgen import LoadConfig, LoadGenerator
 from ocs.tools.revenue_assurance import reconcile
-
 from tests.helpers import CONFIG
 
 
@@ -27,7 +26,8 @@ async def http_post(port: int, path: str, payload: dict[str, object]) -> tuple[i
     body = json.dumps(payload).encode()
     writer.write(
         f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
-        f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body
+        f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+        + body
     )
     raw = await reader.read()
     writer.close()
@@ -112,17 +112,23 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
         # Both OCS nodes served traffic (subscriber affinity spreads the 20 subscribers).
         served = {n.name: n.metrics.diameter_requests for n in self.nodes}
         for name, counter in served.items():
-            total = sum(counter.value(command="CCR", request_type=t, result_code="2001")
-                        for t in ("INITIAL", "UPDATE", "TERMINATION", "EVENT"))
+            total = sum(
+                counter.value(command="CCR", request_type=t, result_code="2001")
+                for t in ("INITIAL", "UPDATE", "TERMINATION", "EVENT")
+            )
             self.assertGreater(total, 0, f"{name} got no traffic")
 
         analysis = analyze(pcap)
         self.assertEqual(analysis["diameter"]["decode_errors"], 0)
         self.assertEqual(analysis["diameter"]["unanswered"], 0)
-        self.assertEqual(sum(analysis["latency_ms"][k]["count"] for k in analysis["latency_ms"] if k.startswith("CCR")),
-                         report.requests)
-        self.assertEqual(set(analysis["origin_hosts"]) & {"ocs-a.ocs.lab", "ocs-b.ocs.lab"},
-                         {"ocs-a.ocs.lab", "ocs-b.ocs.lab"})
+        self.assertEqual(
+            sum(analysis["latency_ms"][k]["count"] for k in analysis["latency_ms"] if k.startswith("CCR")),
+            report.requests,
+        )
+        self.assertEqual(
+            set(analysis["origin_hosts"]) & {"ocs-a.ocs.lab", "ocs-b.ocs.lab"},
+            {"ocs-a.ocs.lab", "ocs-b.ocs.lab"},
+        )
 
         await asyncio.sleep(0.1)
         for node in self.nodes:
@@ -143,9 +149,15 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
         conn = await connect("127.0.0.1", self.dra.port, identity)
         await self.nodes[1].stop(drain=False)
         await self.wait_for(lambda: sum(1 for u in self.dra.upstreams.values() if u.is_open) == 1)
-        msg = build_ccr_base("s;1;2", identity, "ocs.lab", c.CCRequestType.UPDATE_REQUEST, 1,
-                             destination_host="ocs-b.ocs.lab")
-        msg.append(avp("Subscription-Id", [avp("Subscription-Id-Type", 0), avp("Subscription-Id-Data", "5511991000001")]))
+        msg = build_ccr_base(
+            "s;1;2", identity, "ocs.lab", c.CCRequestType.UPDATE_REQUEST, 1, destination_host="ocs-b.ocs.lab"
+        )
+        msg.append(
+            avp(
+                "Subscription-Id",
+                [avp("Subscription-Id-Type", 0), avp("Subscription-Id-Data", "5511991000001")],
+            )
+        )
         ans = await conn.request(msg)
         self.assertEqual(ans.result_code, c.ResultCode.UNABLE_TO_DELIVER)
         self.assertTrue(ans.is_error)
@@ -154,11 +166,14 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_avp_and_routing_loop_are_protocol_errors(self) -> None:
         identity = LocalIdentity("pgw-test.client.lab", "client.lab")
         conn = await connect("127.0.0.1", self.dra.port, identity)
-        subscription = avp("Subscription-Id", [avp("Subscription-Id-Type", 0),
-                                               avp("Subscription-Id-Data", "5511991000001")])
+        subscription = avp(
+            "Subscription-Id", [avp("Subscription-Id-Type", 0), avp("Subscription-Id-Data", "5511991000001")]
+        )
 
         # RFC 4006 / RFC 6733 7.5: CCR without Subscription-Id -> 5005, Failed-AVP names it.
-        msg = build_ccr_base("pgw-test.client.lab;5;5", identity, "ocs.lab", c.CCRequestType.INITIAL_REQUEST, 0)
+        msg = build_ccr_base(
+            "pgw-test.client.lab;5;5", identity, "ocs.lab", c.CCRequestType.INITIAL_REQUEST, 0
+        )
         ans = await conn.request(msg)
         self.assertEqual(ans.result_code, c.ResultCode.MISSING_AVP)
         failed = ans.find("Failed-AVP")
@@ -167,7 +182,9 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
 
         # RFC 6733 6.1.3: the DRA's own identity already in Route-Record -> 3005, never forwarded.
         served_before = sum(n.metrics.diameter_requests.total() for n in self.nodes)
-        msg = build_ccr_base("pgw-test.client.lab;6;6", identity, "ocs.lab", c.CCRequestType.INITIAL_REQUEST, 0)
+        msg = build_ccr_base(
+            "pgw-test.client.lab;6;6", identity, "ocs.lab", c.CCRequestType.INITIAL_REQUEST, 0
+        )
         msg.append(subscription)
         msg.append(avp("Route-Record", "dra-1.ocs.lab"))
         ans = await conn.request(msg)
@@ -184,14 +201,22 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
             node.gy.process = boom  # type: ignore[method-assign]
         identity = LocalIdentity("pgw-test.client.lab", "client.lab")
         conn = await connect("127.0.0.1", self.dra.port, identity)
-        msg = build_ccr_base("pgw-test.client.lab;7;7", identity, "ocs.lab", c.CCRequestType.INITIAL_REQUEST, 0)
-        msg.append(avp("Subscription-Id", [avp("Subscription-Id-Type", 0),
-                                           avp("Subscription-Id-Data", "5511991000001")]))
+        msg = build_ccr_base(
+            "pgw-test.client.lab;7;7", identity, "ocs.lab", c.CCRequestType.INITIAL_REQUEST, 0
+        )
+        msg.append(
+            avp(
+                "Subscription-Id",
+                [avp("Subscription-Id-Type", 0), avp("Subscription-Id-Data", "5511991000001")],
+            )
+        )
         ans = await conn.request(msg)
         await conn.close()
         self.assertEqual(ans.result_code, c.ResultCode.UNABLE_TO_COMPLY)
-        failed = sum(n.metrics.diameter_requests.value(command="CCR", request_type="INITIAL", result_code="5012")
-                     for n in self.nodes)
+        failed = sum(
+            n.metrics.diameter_requests.value(command="CCR", request_type="INITIAL", result_code="5012")
+            for n in self.nodes
+        )
         self.assertEqual(failed, 1)
 
     async def test_nchf_converged_charging(self) -> None:
@@ -217,8 +242,11 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
         }
         status, _, _ = await http_post(port, location + "/update", update)
         self.assertEqual(status, 200)
-        release = {"subscriberIdentifier": "imsi-001010000000001", "invocationSequenceNumber": 2,
-                   "multipleUnitUsage": [{"ratingGroup": 100, "usedUnitContainer": [{"totalVolume": 1000}]}]}
+        release = {
+            "subscriberIdentifier": "imsi-001010000000001",
+            "invocationSequenceNumber": 2,
+            "multipleUnitUsage": [{"ratingGroup": 100, "usedUnitContainer": [{"totalVolume": 1000}]}],
+        }
         status, _, _ = await http_post(port, location + "/release", release)
         self.assertEqual(status, 204)
         status, _, body = await http_post(port, base, {**create, "subscriberIdentifier": "imsi-999"})

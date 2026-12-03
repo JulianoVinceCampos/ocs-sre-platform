@@ -47,7 +47,11 @@ RESULT_CODE = {
     Outcome.OUT_OF_SEQUENCE: c.ResultCode.UNABLE_TO_COMPLY,
     Outcome.INVALID_REQUEST: c.ResultCode.UNABLE_TO_COMPLY,
 }
-UNIT_AVP = {UnitKind.BYTES: "CC-Total-Octets", UnitKind.SECONDS: "CC-Time", UnitKind.EVENTS: "CC-Service-Specific-Units"}
+UNIT_AVP = {
+    UnitKind.BYTES: "CC-Total-Octets",
+    UnitKind.SECONDS: "CC-Time",
+    UnitKind.EVENTS: "CC-Service-Specific-Units",
+}
 REQUEST_TYPE = {
     c.CCRequestType.INITIAL_REQUEST: RequestType.INITIAL,
     c.CCRequestType.UPDATE_REQUEST: RequestType.UPDATE,
@@ -129,7 +133,7 @@ class GyApplication:
                 request_type = REQUEST_TYPE[rt].value
             if self.fault_delay:
                 await asyncio.sleep(self.fault_delay)
-            if self.fault_error_ratio and random.random() < self.fault_error_ratio:  # noqa: S311
+            if self.fault_error_ratio and random.random() < self.fault_error_ratio:
                 answer = make_answer(msg, self.identity, c.ResultCode.UNABLE_TO_COMPLY, "injected fault")
             else:
                 try:
@@ -175,10 +179,14 @@ class GyApplication:
                 return self._failed(msg, c.ResultCode.AVP_UNSUPPORTED, a, f"unsupported AVP {a.name}")
         rt = msg.get("CC-Request-Type")
         if not isinstance(rt, c.CCRequestType):
-            return self._failed(msg, c.ResultCode.INVALID_AVP_VALUE, msg.find("CC-Request-Type"), "bad CC-Request-Type")
+            return self._failed(
+                msg, c.ResultCode.INVALID_AVP_VALUE, msg.find("CC-Request-Type"), "bad CC-Request-Type"
+            )
         subscriber = self._subscriber(msg)
         if subscriber is None:
-            return self._failed(msg, c.ResultCode.MISSING_AVP, _zero_avp("Subscription-Id"), "missing Subscription-Id")
+            return self._failed(
+                msg, c.ResultCode.MISSING_AVP, _zero_avp("Subscription-Id"), "missing Subscription-Id"
+            )
         ctx = self._context(msg)
         if rt is c.CCRequestType.EVENT_REQUEST:
             return self._event(msg, subscriber, ctx)
@@ -292,7 +300,9 @@ class GyApplication:
                 children.append(avp("Validity-Time", u.validity_time))
             children.append(avp("Result-Code", RESULT_CODE[u.outcome]))
             if u.final_unit:
-                children.append(avp("Final-Unit-Indication", [avp("Final-Unit-Action", c.FinalUnitAction.TERMINATE)]))
+                children.append(
+                    avp("Final-Unit-Indication", [avp("Final-Unit-Action", c.FinalUnitAction.TERMINATE)])
+                )
             if u.tariff_time_change is not None:
                 children.append(avp("Tariff-Time-Change", u.tariff_time_change))
             if u.quota_threshold is not None:
@@ -304,7 +314,9 @@ class GyApplication:
     def _event(self, msg: Message, subscriber: str, ctx: RatingContext) -> Message:
         action = msg.get("Requested-Action", c.RequestedAction.DIRECT_DEBITING)
         if not isinstance(action, c.RequestedAction):
-            return self._failed(msg, c.ResultCode.INVALID_AVP_VALUE, msg.find("Requested-Action"), "bad Requested-Action")
+            return self._failed(
+                msg, c.ResultCode.INVALID_AVP_VALUE, msg.find("Requested-Action"), "bad Requested-Action"
+            )
         mscc = msg.find("Multiple-Services-Credit-Control")
         scope: Any = mscc if mscc is not None else msg
         default_rg = self.ocs.plan.default_rating_group(ctx.service_context)
@@ -349,6 +361,8 @@ class GyApplication:
         if action is c.RequestedAction.CHECK_BALANCE and result.enough_credit is not None:
             ans.add(
                 "Check-Balance-Result",
-                c.CheckBalanceResult.ENOUGH_CREDIT if result.enough_credit else c.CheckBalanceResult.NO_CREDIT,
+                c.CheckBalanceResult.ENOUGH_CREDIT
+                if result.enough_credit
+                else c.CheckBalanceResult.NO_CREDIT,
             )
         return ans

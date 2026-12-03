@@ -1,3 +1,4 @@
+import contextlib
 import ipaddress
 import random
 import unittest
@@ -31,7 +32,10 @@ def sample_ccr() -> Message:
     msg.append(
         avp(
             "Subscription-Id",
-            [avp("Subscription-Id-Type", c.SubscriptionIdType.END_USER_E164), avp("Subscription-Id-Data", "5511990000001")],
+            [
+                avp("Subscription-Id-Type", c.SubscriptionIdType.END_USER_E164),
+                avp("Subscription-Id-Data", "5511990000001"),
+            ],
         ),
         avp(
             "Multiple-Services-Credit-Control",
@@ -137,7 +141,11 @@ class RoundTripTests(unittest.TestCase):
 
 class NtpTests(unittest.TestCase):
     def test_ntp_eras(self) -> None:
-        for dt in (datetime(1999, 5, 1, tzinfo=UTC), datetime(2036, 2, 8, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC)):
+        for dt in (
+            datetime(1999, 5, 1, tzinfo=UTC),
+            datetime(2036, 2, 8, tzinfo=UTC),
+            datetime(2100, 1, 1, tzinfo=UTC),
+        ):
             self.assertEqual(ntp_to_datetime(datetime_to_ntp(dt)), dt)
 
 
@@ -169,19 +177,15 @@ class MalformedInputTests(unittest.TestCase):
                 data[rng.randrange(len(data))] = rng.randrange(256)
             if rng.random() < 0.3:
                 data = data[: rng.randrange(len(data))]
-            try:
+            with contextlib.suppress(DiameterDecodeError):
                 Message.decode(bytes(data))
-            except DiameterDecodeError:
-                pass
 
     def test_fuzz_random_bytes(self) -> None:
         rng = random.Random(4006)
         for _ in range(2000):
             data = bytes(rng.randrange(256) for _ in range(rng.randrange(0, 96)))
-            try:
+            with contextlib.suppress(DiameterDecodeError):
                 Message.decode(data)
-            except DiameterDecodeError:
-                pass
 
 
 if __name__ == "__main__":
