@@ -89,6 +89,17 @@ Defesa em camadas no 3868: SG do NLB → SG dos nós → NetworkPolicy do DRA �
 - **Prod recusa Spot no node group `charging`** (validação): reclaim com 2 minutos de aviso
   derruba peers Diameter que guardam sessões em memória.
 
+### Riscos aceitos
+
+O job `IaC scan (Trivy config)` reprova qualquer achado CRITICAL/HIGH. As exceções abaixo são
+explícitas, ficam num comentário `#trivy:ignore:<id>:exp:<data>` em cima do bloco `module` que
+as causa e expiram: na data, o CI volta a reprovar e a decisão precisa ser refeita.
+
+| Achado | Onde | Por que é aceito | Como seria removido |
+|---|---|---|---|
+| AWS-0040, endpoint público da API do EKS | só `envs/dev` | Acesso dos engenheiros sem VPN; liberado apenas para `endpoint_public_access_cidrs`, e a validação recusa `0.0.0.0/0`. Prod mantém o endpoint desligado e continua coberto pelo scanner | Client VPN ou port-forward via SSM até o endpoint privado |
+| AWS-0104, egress dos nós para `0.0.0.0/0` | `modules/eks` (regra `egress_all` do módulo) | Os nós baixam imagens e chamam as APIs da AWS pelo NAT; o S3 já sai pelo endpoint gateway | Endpoints de interface para ECR, STS, EC2, CloudWatch Logs e SSM e uma lista de egress explícita no lugar das regras recomendadas do módulo |
+
 ## Custos
 
 | Item | dev | prod | Observação |

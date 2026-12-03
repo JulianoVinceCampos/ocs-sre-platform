@@ -4,8 +4,9 @@
 # account below (lowercase in the image name, as GHCR requires).
 FROM ghcr.io/julianovincecampos/ocs-sre-platform:latest
 
-# Spaces run the container as UID 1000, which cannot write to /app/var (UID 10001):
-# the demo falls back to /tmp by itself, this only makes the choice explicit.
+# Spaces run the container as UID 1000; say so here (the image's own user is 10001). That
+# user cannot write to /app/var, so state goes to /tmp (the demo would fall back to it anyway).
+USER 1000:1000
 ENV OCS_DEMO_DATA=/tmp/ocs-demo \
     OCS_DEMO_REPO_URL=https://github.com/JulianoVinceCampos/ocs-sre-platform
 

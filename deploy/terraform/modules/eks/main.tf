@@ -51,6 +51,11 @@ locals {
   }
 }
 
+# Accepted risk (deploy/terraform/README.md, "Riscos aceitos"): the module's recommended node
+# rules include egress_all. Nodes pull images and call AWS APIs through the NAT gateway (S3
+# through its gateway endpoint); an egress allow-list needs interface endpoints for ECR, STS,
+# EC2, logs and SSM first. Re-evaluated when the ignore expires.
+#trivy:ignore:AWS-0104:exp:2027-06-30
 module "eks" {
   source  = "terraform-aws-modules/eks/aws"
   version = "~> 20.31"

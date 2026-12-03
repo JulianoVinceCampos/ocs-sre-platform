@@ -28,6 +28,10 @@ module "network" {
   core_network_cidrs = var.diameter_client_cidrs
 }
 
+# Accepted risk in dev only (deploy/terraform/README.md, "Riscos aceitos"): public API
+# endpoint, limited to endpoint_public_access_cidrs (validation refuses 0.0.0.0/0). Prod
+# keeps it off and is still gated by the scanner.
+#trivy:ignore:AWS-0040:exp:2027-06-30
 module "eks" {
   source = "../../modules/eks"
 
