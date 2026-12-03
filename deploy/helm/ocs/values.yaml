@@ -27,7 +27,7 @@ clusterDomain: cluster.local
 realm: ocs.lab
 
 image:
-  repository: ghcr.io/OWNER/ocs-sre-platform
+  repository: ghcr.io/julianovincecampos/ocs-sre-platform
   # -- Image tag. Defaults to .Chart.AppVersion.
   tag: ""
   # -- Image digest (sha256:...). When set it takes precedence over the tag; pin digests in

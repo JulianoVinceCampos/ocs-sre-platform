@@ -1,11 +1,11 @@
 # OCS SRE Platform
 
-[![ci](https://github.com/OWNER/ocs-sre-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/ocs-sre-platform/actions/workflows/ci.yml)
+[![ci](https://github.com/JulianoVinceCampos/ocs-sre-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/JulianoVinceCampos/ocs-sre-platform/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![runtime deps: 0](https://img.shields.io/badge/runtime%20deps-0-brightgreen)
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/OWNER/ocs-sre-platform)
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/OWNER/ocs-sre-platform)
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/JulianoVinceCampos/ocs-sre-platform)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/JulianoVinceCampos/ocs-sre-platform)
 
 **Tarifação online (OCS) para telecom, operada como um serviço de SRE.** Um Online Charging
 System com Diameter Gy/Ro e 5G Nchf, um Diameter Routing Agent na frente de dois nós, e toda a

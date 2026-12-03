@@ -286,7 +286,7 @@ groups:
             >= 6x the 0.05 % budget). At this pace the 30-day error budget is exhausted in 2 to 5
             days. PCEF/SMF apply Credit-Control-Failure-Handling: sessions are either terminated
             or continue without charging.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-slo-burn.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/ocs-slo-burn.md
 
       - alert: OCSAvailabilityBudgetBurnSlow
         expr: |
@@ -311,7 +311,7 @@ groups:
             {{ $value | humanizePercentage }} of CCRs on {{ $labels.job }} failed over the long
             window (1d at >= 3x or 3d at >= 1x the 0.05 % budget). Not urgent, but left alone it
             consumes the 30-day budget; prioritise the top failing result code and request type.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-slo-burn.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/ocs-slo-burn.md
 
       - alert: OCSLatencyBudgetBurnFast
         expr: |
@@ -337,7 +337,7 @@ groups:
             over the long window (1h at >= 14.4x or 6h at >= 6x the 1 % budget). Slow answers
             approach the client Tx timer; beyond it the PCEF/SMF treats the OCS as unavailable
             and fails over or applies Credit-Control-Failure-Handling.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-high-latency.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/ocs-high-latency.md
 
       - alert: OCSLatencyBudgetBurnSlow
         expr: |
@@ -363,7 +363,7 @@ groups:
             over the long window (1d at >= 3x or 3d at >= 1x the 1 % budget). Typical causes are
             store latency (Oracle commit/log file sync, row lock contention on hot subscribers)
             and CPU saturation; compare with the previous release.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-high-latency.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/ocs-high-latency.md
 
   # -----------------------------------------------------------------------------------
   # Operational alerts: OCS
@@ -387,7 +387,7 @@ groups:
             {{ $value | humanizeDuration }} for 15 minutes (SLI threshold 50 ms). This is a
             per-instance view: one pod can degrade (GC pauses, CPU throttling, a slow store
             connection) while the job-level SLO still looks healthy. Ignored below 1 CCR/s.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-high-latency.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/ocs-high-latency.md
 
       - alert: OCSNotReady
         # ocs_ready == 0: the process is up but refuses traffic (store unreachable,
@@ -411,7 +411,7 @@ groups:
             {{ $labels.instance }} ({{ $labels.job }}) has been not ready or unreachable on its
             admin port for 5 minutes. The DRA stops routing to it, so capacity is reduced; check
             the store connection, the drain state and restarts before it becomes an SLO burn.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/ocs-slo-burn.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/ocs-slo-burn.md
 
       - alert: OCSDiameterPeersMissing
         # Ready OCS instances exist, yet none of them has a Diameter peer: the charging
@@ -430,7 +430,7 @@ groups:
             3 minutes: no CCR can reach the charging system. Online sessions run on
             Credit-Control-Failure-Handling (free usage or terminated sessions) until peers
             return. Inhibited while DRANoUpstreamAvailable fires.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
 
       - alert: OCSReservationExpirySpike
         # Reservations should end committed or released by CCR-U/CCR-T. Expiry means the
@@ -464,7 +464,7 @@ groups:
             new sessions, or expirations per second when no session is being created). CCR-U/T
             are not arriving within Validity-Time: PGW/SMF restarts, DRA timeouts or lost
             answers. Subscribers see blocked balance until the expiry job releases it.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/reservation-leak.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/reservation-leak.md
 
       - alert: OCSCDRPipelineStalled
         # Sessions are active and closing (CCR-T/EVENT answered 2001) but no CDR was
@@ -493,7 +493,7 @@ groups:
             while sessions are active, but wrote no CDR. Usage is being charged without a
             billing record (revenue assurance gap, billing disputes). Check the CDR volume (full
             or read-only) and writer errors (event=ccr.failed with OSError in the logs).
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/cdr-pipeline-stalled.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/cdr-pipeline-stalled.md
 
   # -----------------------------------------------------------------------------------
   # Edge SLI at the DRA. The OCS SLI above only sees requests that reached an OCS; the
@@ -549,7 +549,7 @@ groups:
             last hour failed inside the DRA (3002 with the pinned OCS gone or no OCS available,
             or an upstream timeout), 14.4x the 0.05 % budget. These failures never reach an OCS,
             so the OCS burn-rate alerts stay silent: check upstream health and recent pod churn.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
 
       - alert: DRAUpstreamDown
         expr: |
@@ -564,7 +564,7 @@ groups:
             (transport closed or Device-Watchdog unanswered, RFC 3539). Sessions pinned to it
             fail over to the remaining upstreams; redundancy is reduced until it returns. If only
             one DRA sees it down, suspect the network path rather than the OCS.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
 
       - alert: DRANoUpstreamAvailable
         # All upstreams down, or none discovered at all (empty DRA_UPSTREAM_DNS answer):
@@ -586,7 +586,7 @@ groups:
             {{ $labels.instance }} has no usable OCS upstream: every CCR it receives is answered
             with DIAMETER_UNABLE_TO_DELIVER (3002) or times out at the client. Online charging is
             down for every client attached to this DRA.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/diameter-peer-down.md
 
   # -----------------------------------------------------------------------------------
   # Business alerts (revenue assurance). Thresholds are lab defaults; tune them per
@@ -628,7 +628,7 @@ groups:
             zero-rating misapplied, traffic bypassing the OCS (CCFH=CONTINUE) or a tariff
             deployment. Holidays and commercial campaigns shift the baseline: silence with a
             reason, do not raise the threshold.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/revenue-anomaly.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/revenue-anomaly.md
 
       - alert: OCSCreditLimitSpike
         # Above 10 % of quota decisions and at least twice the share of the same time last
@@ -653,7 +653,7 @@ groups:
             DIAMETER_CREDIT_LIMIT_REACHED, at least twice the usual share. Subscribers with balance
             may be denied: wrong tariff or bucket priority after a deployment, expired bundles,
             top-up channel outage or rating group mapping errors.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/revenue-anomaly.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/revenue-anomaly.md
 
       - alert: OCSOverusageLeakage
         expr: |
@@ -671,4 +671,4 @@ groups:
             is reported above the granted quota with no balance left to charge it. Usual causes:
             granted units too large for the remaining balance, Validity-Time or quota holding
             time too long, or a PCEF/SMF ignoring Final-Unit-Indication.
-          runbook_url: https://github.com/OWNER/ocs-sre-platform/blob/main/docs/runbooks/revenue-anomaly.md
+          runbook_url: https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/runbooks/revenue-anomaly.md

@@ -39,7 +39,7 @@ divulgar a URL.
 | `OCS_DEMO_AUTOHEAL` | `600` | segundos sem caos até a auto-cura (0 desliga) |
 | `OCS_DEMO_DIAMETER` | `0.0.0.0:3868` | onde o DRA da demo escuta |
 | `OCS_DEMO_ADMIN` | `9301,9302,9300` | portas de métricas de ocs-a, ocs-b e DRA (`off` desliga) |
-| `OCS_DEMO_REPO_URL` | `https://github.com/OWNER/ocs-sre-platform` | links da console para o código e os runbooks |
+| `OCS_DEMO_REPO_URL` | `https://github.com/JulianoVinceCampos/ocs-sre-platform` | links da console para o código e os runbooks |
 
 ## Local
 
@@ -84,7 +84,8 @@ O Space roda a imagem que o workflow `release.yml` publica no GHCR quando você 
 2. No GitHub, em **Packages → ocs-sre-platform → Package settings**, deixe o pacote **público**.
 3. Crie um Space com SDK **Docker** (hardware CPU basic).
 4. Copie `deploy/huggingface/Dockerfile` e `deploy/huggingface/README.md` para a raiz do Space,
-   troque `OWNER` pelo seu usuário (minúsculo na imagem) e faça o push.
+   e faça o push. Num fork, troque `julianovincecampos` (imagem, sempre minúsculo) e
+   `JulianoVinceCampos` (URL do repositório) pela sua conta.
 
 O Space executa o contêiner com UID 1000. A demo detecta que não pode escrever em `/app/var` e usa
 `/tmp/ocs-demo`.

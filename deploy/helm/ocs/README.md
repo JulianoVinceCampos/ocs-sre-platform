@@ -242,7 +242,7 @@ helm template ocs deploy/helm/ocs -n ocs --set ocs.autoscaling.enabled=true  # f
 
 | Chave | Padrão | Descrição |
 |---|---|---|
-| `image.repository` / `image.tag` / `image.digest` | `ghcr.io/OWNER/ocs-sre-platform` / appVersion / `""` | Digest tem precedência sobre a tag |
+| `image.repository` / `image.tag` / `image.digest` | `ghcr.io/julianovincecampos/ocs-sre-platform` / appVersion / `""` | Digest tem precedência sobre a tag |
 | `realm` | `ocs.lab` | Origin-Realm de OCS e DRA |
 | `ocs.replicaCount` | `3` | Pods OCS (cada um é um peer Diameter) |
 | `ocs.store` | `memory` | `memory` ou `oracle` |

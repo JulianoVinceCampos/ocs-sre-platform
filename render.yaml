@@ -18,4 +18,4 @@ services:
       - key: OCS_DEMO_AUTOHEAL
         value: "600"
       - key: OCS_DEMO_REPO_URL
-        value: https://github.com/OWNER/ocs-sre-platform
+        value: https://github.com/JulianoVinceCampos/ocs-sre-platform

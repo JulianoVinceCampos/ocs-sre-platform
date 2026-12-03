@@ -48,9 +48,9 @@ ARG CREATED=1970-01-01T00:00:00Z
 
 LABEL org.opencontainers.image.title="ocs-sre-platform" \
       org.opencontainers.image.description="Reference Online Charging System (Diameter Gy/Ro, 5G Nchf) with a Diameter Routing Agent, SRE tooling and a web console" \
-      org.opencontainers.image.source="https://github.com/OWNER/ocs-sre-platform" \
-      org.opencontainers.image.url="https://github.com/OWNER/ocs-sre-platform" \
-      org.opencontainers.image.documentation="https://github.com/OWNER/ocs-sre-platform/blob/main/docs/architecture/interfaces.md" \
+      org.opencontainers.image.source="https://github.com/JulianoVinceCampos/ocs-sre-platform" \
+      org.opencontainers.image.url="https://github.com/JulianoVinceCampos/ocs-sre-platform" \
+      org.opencontainers.image.documentation="https://github.com/JulianoVinceCampos/ocs-sre-platform/blob/main/docs/architecture/interfaces.md" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \

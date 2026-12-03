@@ -40,7 +40,7 @@
     {
       "title": "Runbooks",
       "type": "link",
-      "url": "https://github.com/OWNER/ocs-sre-platform/tree/main/docs/runbooks",
+      "url": "https://github.com/JulianoVinceCampos/ocs-sre-platform/tree/main/docs/runbooks",
       "icon": "doc",
       "targetBlank": true,
       "tags": [],

@@ -146,7 +146,7 @@ services:
     environment:
       PORT: "8000"
       OCS_DEMO_TRAFFIC: ${OCS_DEMO_TRAFFIC:-3}
-      OCS_DEMO_REPO_URL: ${OCS_DEMO_REPO_URL:-https://github.com/OWNER/ocs-sre-platform}
+      OCS_DEMO_REPO_URL: ${OCS_DEMO_REPO_URL:-https://github.com/JulianoVinceCampos/ocs-sre-platform}
     volumes:
       - demo-var:/app/var
     ports:

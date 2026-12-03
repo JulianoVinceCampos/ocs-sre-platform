@@ -75,7 +75,7 @@ class DemoSettings:
     traffic_sps: float = 3.0  # background data/SMS sessions started per second
     think_time: float = 2.0
     validity_time: int = 60  # short, so a crashed node's reservations are reclaimed live
-    repo_url: str = "https://github.com/OWNER/ocs-sre-platform"
+    repo_url: str = "https://github.com/JulianoVinceCampos/ocs-sre-platform"
     autoheal_s: int = 600  # a public demo heals itself this long after the last chaos action (0 = never)
 
     @classmethod

@@ -16,7 +16,7 @@ todos os lugares no mesmo PR.
 | DRA | `ocs-dra` | 9300/TCP | HTTP | `/metrics`, `/healthz`, `/readyz` |
 | Console | `ocs-demo` | `$PORT` (8000) | HTTP + JSON | Console web e API `/api/*`; sobe no mesmo processo 2 OCS + DRA (ADR 0007) |
 
-Imagem única: `ghcr.io/<owner>/ocs-sre-platform:<tag>`, `WORKDIR /app`, usuário `10001:10001`,
+Imagem única: `ghcr.io/julianovincecampos/ocs-sre-platform:<tag>`, `WORKDIR /app`, usuário `10001:10001`,
 configuração padrão em `/app/config`, diretório gravável em `/app/var` (CDRs e ledger).
 O comando define o papel do contêiner: `ocs-demo` (padrão da imagem), `ocs-server`,
 `ocs-dra` ou `ocs-loadgen`.
@@ -72,7 +72,7 @@ dentro do contêiner), o Nchf em `127.0.0.1:8080` e o admin em `9301`, `9302` (O
 | `OCS_DEMO_SYNTHETIC` | `300` | Assinantes sintéticos além dos 4 de `config/subscribers.toml` |
 | `OCS_DEMO_TRAFFIC` | `3` | Sessões por segundo do tráfego de fundo (0 desliga) |
 | `OCS_DEMO_AUTOHEAL` | `600` | Segundos após a última ação de caos até restaurar nós derrubados e falhas injetadas (0 desliga) |
-| `OCS_DEMO_REPO_URL` | `https://github.com/OWNER/ocs-sre-platform` | Links "ver código" do console |
+| `OCS_DEMO_REPO_URL` | `https://github.com/JulianoVinceCampos/ocs-sre-platform` | Links "ver código" do console |
 | `OCS_DEMO_EXAMPLES` | `examples` (imagem: `/app/examples`) | Contrato e incidentes de exemplo da ferramenta de SLA |
 
 ## 3. Métricas Prometheus

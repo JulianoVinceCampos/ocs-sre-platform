@@ -1,6 +1,6 @@
 """`ocs-demo`: the web console. One container, one port ($PORT), the whole platform behind it.
 
-    docker run -p 8000:8000 ghcr.io/OWNER/ocs-sre-platform ocs-demo
+    docker run -p 8000:8000 ghcr.io/julianovincecampos/ocs-sre-platform ocs-demo
     open http://localhost:8000
 
 Also serves Diameter on 3868 (the DRA) and Prometheus metrics on 9300 (DRA), 9301/9302

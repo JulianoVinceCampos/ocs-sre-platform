@@ -7,9 +7,9 @@ type: application
 version: 0.1.0
 appVersion: "0.1.0"
 kubeVersion: ">=1.27.0-0"
-home: https://github.com/OWNER/ocs-sre-platform
+home: https://github.com/JulianoVinceCampos/ocs-sre-platform
 sources:
-  - https://github.com/OWNER/ocs-sre-platform
+  - https://github.com/JulianoVinceCampos/ocs-sre-platform
 keywords:
   - ocs
   - charging
@@ -20,5 +20,5 @@ keywords:
   - 3gpp
   - sre
 maintainers:
-  - name: OWNER
-    url: https://github.com/OWNER
+  - name: JulianoVinceCampos
+    url: https://github.com/JulianoVinceCampos

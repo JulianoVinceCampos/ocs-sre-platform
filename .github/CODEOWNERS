@@ -1,27 +1,27 @@
-# Replace @OWNER with the GitHub user or team that owns each area.
+# Code owners per area (GitHub requests their review on pull requests that touch it).
 # Later rules take precedence over earlier ones.
 
-*                                         @OWNER
+*                                         @JulianoVinceCampos
 
 # Charging core: rating, quota, Diameter/Nchf protocol handling
-/src/ocs/                                 @OWNER
-/config/                                  @OWNER
+/src/ocs/                                 @JulianoVinceCampos
+/config/                                  @JulianoVinceCampos
 
 # Database schema and Oracle troubleshooting (DBA review)
-/db/oracle/                               @OWNER
+/db/oracle/                               @JulianoVinceCampos
 
 # Platform: image, compose, Helm, Terraform
-/Dockerfile                               @OWNER
-/compose.yaml                             @OWNER
-/deploy/helm/                             @OWNER
-/deploy/terraform/                        @OWNER
+/Dockerfile                               @JulianoVinceCampos
+/compose.yaml                             @JulianoVinceCampos
+/deploy/helm/                             @JulianoVinceCampos
+/deploy/terraform/                        @JulianoVinceCampos
 
 # Observability contract: alert and dashboard changes need SRE review
-/deploy/helm/ocs/files/                   @OWNER
-/deploy/observability/                    @OWNER
-/docs/architecture/interfaces.md          @OWNER
-/docs/runbooks/                           @OWNER
+/deploy/helm/ocs/files/                   @JulianoVinceCampos
+/deploy/observability/                    @JulianoVinceCampos
+/docs/architecture/interfaces.md          @JulianoVinceCampos
+/docs/runbooks/                           @JulianoVinceCampos
 
 # Supply chain and CI
-/.github/                                 @OWNER
-/.pre-commit-config.yaml                  @OWNER
+/.github/                                 @JulianoVinceCampos
+/.pre-commit-config.yaml                  @JulianoVinceCampos
