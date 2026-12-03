@@ -132,6 +132,13 @@ jobs:
           version: ${{ env.HELM_VERSION }}
       - uses: sigstore/cosign-installer@v3
 
+      # cosign reads the Docker credential store; `helm registry login` below only writes Helm's.
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Package and push
         env:
           GH_ACTOR: ${{ github.actor }}
