@@ -16,7 +16,7 @@ Tudo roda de verdade. A console web abaixo não é um mock: cada clique gera men
 reais entre processos reais, e o caos derruba nós de verdade.
 
 <p align="center">
-  <img src="docs/img/painel.png" alt="Painel ao vivo: vazão, sucesso, latência p99, topologia com DRA e dois nós OCS" width="64%">
+  <img src="docs/img/painel.png" alt="Visão geral da console: KPIs com sparklines, tráfego Diameter, topologia com DRA e dois nós OCS, saúde dos nós" width="64%">
   <img src="docs/img/mobile-simulador.jpg" alt="Simulador no celular: diagrama de sequência CCR/CCA" width="26%">
 </p>
 
@@ -40,16 +40,22 @@ Para publicar de graça (Render, Hugging Face Spaces, Koyeb, Codespaces), veja
 
 ### O que dá para fazer na console
 
-| Aba | O que acontece por baixo |
+A console segue o layout de um sistema de operação de verdade: menu lateral por área
+(Monitoramento, Operação, Diagnóstico), busca de assinante por MSISDN na barra superior (atalho
+`/`), sino com a contagem de alertas disparados, barra de estado com nós no ar e upstreams do
+DRA, detalhes em painel lateral, tema claro e escuro e navegação inferior no celular.
+
+| Página | O que acontece por baixo |
 |---|---|
-| **Painel** | Tráfego Poisson de dados, voz e SMS passa pelo DRA; vazão, SLI de sucesso, p99, receita por zona, Result-Codes e topologia ao vivo |
-| **Simular** | Você é o PGW: abre uma sessão Gy (CCR-I/U/T), manda SMS ou consulta preço (CCR-E), ou faz o mesmo fluxo pelo Nchf 5G. Diagrama de sequência com cada AVP decodificado, Validity-Time, Final-Unit-Indication, Tariff-Time-Change |
-| **Assinantes** | Saldo e franquias com reservas abertas, ledger, CDRs; recarga e suspensão com efeito no próximo CCR (4010, 4012) |
-| **SRE** | Error budget e burn rate multi-janela; derrube, drene ou corte a conexão de um nó, injete latência ou erros 5012 e veja os alertas de página dispararem; teste de carga com captura pcap baixável para o Wireshark |
+| **Visão geral** | Tráfego Poisson de dados, voz e SMS passa pelo DRA; KPIs com sparklines (vazão, SLI de sucesso, p99, receita), gráfico de tráfego com tooltip, topologia, saúde de cada nó (sessões, peers, falhas injetadas, participação no tráfego), receita por zona e Result-Codes |
+| **SLO e alertas** | Error budget e burn rate multi-janela por SLO; tabela de alertas com severidade (page/ticket) e link para o runbook |
+| **Assinantes** | Tabela com saldo, franquias e reservas; o painel do assinante mostra buckets, reservas abertas, ledger e CDRs, com recarga e suspensão que valem no próximo CCR (4010, 4012) |
+| **Simulador de rede** | Você é o PGW: abre uma sessão Gy (CCR-I/U/T), manda SMS ou consulta preço (CCR-E), ou faz o mesmo fluxo pelo Nchf 5G. Diagrama de sequência com cada AVP decodificado, Validity-Time, Final-Unit-Indication, Tariff-Time-Change |
+| **Caos e carga** | Derrube, drene ou corte a conexão de um nó, injete latência ou erros 5012 e veja os alertas de página dispararem; teste de carga com captura pcap baixável para o Wireshark |
 | **Ferramentas** | `ocs-netprobe` (DNS → TCP → CER → DWR com TCP_INFO do kernel), garantia de receita, métricas Prometheus, logs JSON, catálogo tarifário, calculadora de error budget, apuração de SLA de fornecedor, Oracle doctor |
 
 <p align="center">
-  <img src="docs/img/sre.png" alt="Aba SRE: error budget esgotado, alertas de página e painel de caos" width="90%">
+  <img src="docs/img/sre.png" alt="SLO e alertas: error budget esgotado, burn rate por janela e alertas de página com runbook" width="90%">
 </p>
 
 ## Competências e onde estão as provas

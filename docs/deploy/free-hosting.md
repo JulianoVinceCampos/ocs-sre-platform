@@ -105,5 +105,5 @@ curl -fsS $URL/readyz                  # ready (há pelo menos um OCS conectado 
 curl -fsS $URL/api/overview | head -c 300
 ```
 
-Na console, a aba **Painel** deve mostrar vazão acima de zero em poucos segundos e os dois nós em
-verde na topologia.
+Na console, a página **Visão geral** deve mostrar vazão acima de zero em poucos segundos, os dois
+nós em verde na topologia e "OCS 2/2 no ar" na barra de estado.
