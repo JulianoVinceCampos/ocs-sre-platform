@@ -8,9 +8,9 @@ dois nós OCS, o DRA, tráfego de fundo, simulador, caos, SLOs e as ferramentas.
 |---|---|---|---|
 | `docker run` local | zero | tudo, inclusive Diameter na 3868 e métricas na 9300 | só na sua máquina |
 | GitHub Codespaces | cota mensal gratuita da conta pessoal | ambiente de desenvolvimento com a console aberta | consome a cota enquanto estiver ligado |
-| Render (plano free) | zero | URL pública com HTTPS, deploy a cada push | hiberna após inatividade; o primeiro acesso demora |
-| Hugging Face Spaces (CPU basic) | zero | URL pública, sem cartão | roda a imagem publicada no GHCR |
+| Render (plano free) | zero | URL pública com HTTPS, deploy a cada push; é onde roda a [demo pública](https://ocs-sre-platform.onrender.com) | hiberna após 15 min sem visitas; o primeiro acesso leva cerca de 50 s |
 | Koyeb (instância free) | zero | URL pública, build a partir do GitHub | recursos pequenos; consulte as regras atuais |
+| Hugging Face Spaces (Docker) | plano pago (PRO) | URL pública, roda a imagem publicada no GHCR | em dezembro de 2026 só Spaces Static eram gratuitos, e a console precisa de um servidor |
 
 Os limites dos planos gratuitos mudam com o tempo. Confira a página de preços do provedor antes de
 divulgar a URL.
@@ -41,7 +41,8 @@ dos proxies de Render, Hugging Face e Koyeb sem configuração: a resposta sai c
 conexões simultâneas; acima disso, e se o proxy cortar o stream, a console passa a consultar
 `/api/pulse` a cada 2 s, sem o visitante perceber. Para forçar esse modo (um proxy que segura o
 stream, ou capturas de tela headless, que não terminam com um stream aberto), abra
-`$URL/?poll`.
+`$URL/?poll`. Para capturar a console sem passar pela tela de entrada e sem os balões da Giga,
+acrescente `nologin`: `$URL/?poll&nologin`.
 
 As tags Open Graph (`og:title`, `og:description`, `og:image` com `static/og.png` 1200×630) usam o
 endereço por onde a página foi pedida, para que LinkedIn, WhatsApp e Slack mostrem a prévia. No
@@ -90,19 +91,28 @@ o codespace quando terminar para não gastar a cota.
 
 ## Render
 
-1. Em [render.com](https://render.com), **New → Blueprint** e selecione o repositório. O arquivo
-   `render.yaml` define um web service Docker no plano `free`, com health check em `/healthz`.
+1. Em [render.com](https://render.com), **New → Blueprint** e selecione o repositório (ou use o
+   botão **Deploy to Render** do README). O arquivo `render.yaml` define um web service Docker no
+   plano `free`, com health check em `/healthz`.
 2. Ajuste `OCS_DEMO_REPO_URL` para o seu repositório.
 3. Cada push na branch padrão gera um novo deploy.
 
 Alternativa sem Blueprint: **New → Web Service → Docker**, porta 8000, health check `/healthz`.
 
+O plano free hiberna o serviço depois de 15 minutos sem visitas, e o primeiro acesso seguinte
+espera ele acordar (cerca de 50 s). Antes de divulgar o link, abra a URL uma vez. As 750 horas
+mensais do plano são divididas entre todos os serviços free da conta.
+
 ## Hugging Face Spaces
 
-O Space roda a imagem que o workflow `release.yml` publica no GHCR quando você cria uma tag `v*`.
+Em dezembro de 2026, Spaces com SDK Docker ou Gradio exigiam o plano pago (PRO): a tela de
+criação só oferecia Static de graça, e Static serve apenas arquivos, sem o servidor da console.
+Com o plano pago, o Space roda a imagem que o workflow `release.yml` publica no GHCR quando você
+cria uma tag `v*`.
 
 1. Crie a tag e publique a imagem: `git tag v0.1.0 && git push origin v0.1.0`.
-2. No GitHub, em **Packages → ocs-sre-platform → Package settings**, deixe o pacote **público**.
+2. Confira que o pacote é público: num repositório público ele herda a visibilidade. Se não for,
+   no GitHub, em **Packages → ocs-sre-platform → Package settings**, deixe o pacote **público**.
 3. Crie um Space com SDK **Docker** (hardware CPU basic).
 4. Copie `deploy/huggingface/Dockerfile` e `deploy/huggingface/README.md` para a raiz do Space,
    e faça o push. Num fork, troque `julianovincecampos` (imagem, sempre minúsculo) e
@@ -122,6 +132,7 @@ compilar a partir do código.
 ```bash
 URL=https://sua-url
 curl -fsS $URL/healthz                 # ok
+curl -fsSI $URL/healthz                # HEAD também responde 200, para monitores de uptime
 curl -fsS $URL/readyz                  # ready (há pelo menos um OCS conectado ao DRA)
 curl -fsS $URL/api/overview | head -c 300
 curl -fsSN --max-time 4 $URL/api/stream | head -c 400   # event: hello e um quadro por segundo

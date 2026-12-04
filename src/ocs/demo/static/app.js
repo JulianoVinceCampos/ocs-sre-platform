@@ -444,7 +444,7 @@ const overview = {
 };
 
 const EVENT_KIND = {
-  chaos: ['caos', 'bad'], load: ['carga', 'info'], info: ['info', 'ok'], challenge: ['desafio', 'warn'], incident: ['incidente', 'bad'], recovery: ['recuperado', 'ok'],
+  chaos: ['caos', 'bad'], load: ['carga', 'info'], info: ['info', 'ok'], challenge: ['desafio', 'warn'], incident: ['incidente', 'bad'], recovery: ['recuperado', 'ok'], login: ['entrou', 'info'],
 };
 function eventRow(e) {
   const [label, cls] = EVENT_KIND[e.kind] || [e.kind, ''];
@@ -1344,6 +1344,7 @@ const live = {
     if (state.view === 'overview') impact.render(p);
     if (state.view === 'chaos') challengeUi.render(p.challenge);
     this.feed(p.events || []);
+    if (window.guide) guide.onPulse(p);
   },
   feed(events) {
     const maxId = events.reduce((m, e) => Math.max(m, e.id || 0), 0);
@@ -1352,7 +1353,7 @@ const live = {
     this.lastId = maxId;
     for (const e of fresh) {
       if (e.kind === 'incident' || e.kind === 'recovery') notify(e.text, e.kind);
-      else if (e.actor && e.actor !== this.handle && ['chaos', 'challenge', 'load', 'info'].includes(e.kind)) notify(e.text, e.kind, e.text.startsWith(e.actor) ? '' : e.actor);
+      else if (e.actor && e.actor !== this.handle && ['chaos', 'challenge', 'load', 'info', 'login'].includes(e.kind)) notify(e.text, e.kind, e.text.startsWith(e.actor) ? '' : e.actor);
     }
   },
 };
@@ -1446,6 +1447,7 @@ function show(view, { load: doLoad = true } = {}) {
   if (doLoad) loadView(view);
   if (view === 'chaos') load.refresh().catch(() => {});
   if (changed) window.scrollTo({ top: 0 });
+  if (window.guide) guide.onView(view);
 }
 window.addEventListener('hashchange', () => show(location.hash.slice(1)));
 
@@ -1497,6 +1499,7 @@ async function boot() {
   tools.render();
   load.bind();
   live.start();
+  if (window.guide) guide.start();
   try {
     state.info = await api.get('/api/info');
     $('#repo-link').href = state.info.repo_url;
@@ -1510,4 +1513,6 @@ async function boot() {
   window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (state.view === 'overview') loadView('overview'); }, 200); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 }
-boot();
+// login.js and guide.js load after this file (all deferred, in order); the console boots once the
+// visitor is signed in, and right away on a return visit.
+document.addEventListener('DOMContentLoaded', () => (window.gate ? gate.start(boot) : boot()));

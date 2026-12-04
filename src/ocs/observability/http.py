@@ -27,6 +27,7 @@ REASONS = {
     201: "Created",
     204: "No Content",
     400: "Bad Request",
+    401: "Unauthorized",
     403: "Forbidden",
     404: "Not Found",
     405: "Method Not Allowed",
@@ -95,13 +96,15 @@ class HttpServer:
         return await asyncio.start_server(self._client, host, port, limit=MAX_HEADER, reuse_address=True)
 
     async def dispatch(self, req: Request) -> Response:
-        path_matched = False
+        allowed: set[str] = set()
         for method, pattern, handler in self._routes:
             m = pattern.match(req.path)
             if m is None:
                 continue
-            path_matched = True
-            if method != req.method:
+            allowed.add(method)
+            # HEAD answers like GET without the body (RFC 9110): uptime monitors and link
+            # preview crawlers probe with it.
+            if method != req.method and not (req.method == "HEAD" and method == "GET"):
                 continue
             req.params = m.groupdict()
             try:
@@ -111,7 +114,11 @@ class HttpServer:
             except Exception:
                 log.exception("http handler failed", extra={"ctx": {"path": req.path}})
                 return Response.problem(500, "Internal error", "SYSTEM_FAILURE")
-        return Response(405 if path_matched else 404, b"")
+        if not allowed:
+            return Response(404, b"")
+        if "GET" in allowed:
+            allowed.add("HEAD")
+        return Response(405, b"", headers={"Allow": ", ".join(sorted(allowed))})
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -144,11 +151,12 @@ class HttpServer:
                 req = Request(method.upper(), url.path, parse_qs(url.query), headers, body)
                 req.peer = str(peer[0]) if isinstance(peer, tuple) and peer else ""
                 resp = await self.dispatch(req)
+                head_only = req.method == "HEAD"
                 if isinstance(resp, StreamResponse) and resp.stream is not None:
-                    await self._stream(writer, resp, resp.stream)
+                    await self._stream(writer, resp, resp.stream, head_only=head_only)
                     return
                 close = headers.get("connection", "").lower() == "close" or version == "HTTP/1.0"
-                await self._send(writer, resp, close=close)
+                await self._send(writer, resp, close=close, head_only=head_only)
                 if close:
                     return
         except (ConnectionError, asyncio.IncompleteReadError):
@@ -158,18 +166,28 @@ class HttpServer:
                 writer.close()
 
     @staticmethod
-    async def _send(writer: asyncio.StreamWriter, resp: Response, *, close: bool) -> None:
+    async def _send(
+        writer: asyncio.StreamWriter, resp: Response, *, close: bool, head_only: bool = False
+    ) -> None:
         reason = REASONS.get(resp.status, "Unknown")
+        # A HEAD response keeps the Content-Length the GET would have, but sends no body.
         head = [f"HTTP/1.1 {resp.status} {reason}", f"Content-Length: {len(resp.body)}"]
         if resp.body or resp.status not in (204,):
             head.append(f"Content-Type: {resp.content_type}")
         head.extend(f"{k}: {v}" for k, v in resp.headers.items())
         head.append("Connection: close" if close else "Connection: keep-alive")
-        writer.write(("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + resp.body)
+        body = b"" if head_only else resp.body
+        writer.write(("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + body)
         await writer.drain()
 
     @staticmethod
-    async def _stream(writer: asyncio.StreamWriter, resp: Response, stream: AsyncIterator[bytes]) -> None:
+    async def _stream(
+        writer: asyncio.StreamWriter,
+        resp: Response,
+        stream: AsyncIterator[bytes],
+        *,
+        head_only: bool = False,
+    ) -> None:
         reason = REASONS.get(resp.status, "Unknown")
         head = [f"HTTP/1.1 {resp.status} {reason}", f"Content-Type: {resp.content_type}"]
         head.extend(f"{k}: {v}" for k, v in resp.headers.items())
@@ -177,6 +195,8 @@ class HttpServer:
         try:
             writer.write(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
             await writer.drain()
+            if head_only:  # never started, so a generator's setup (a viewer joining) never runs
+                return
             async for chunk in stream:
                 if writer.is_closing():  # the client went away; stop producing
                     break

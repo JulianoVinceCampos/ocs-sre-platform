@@ -11,6 +11,7 @@ time to detect shown in the console is the one an on-call engineer would live th
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 import time
 from collections import Counter, deque
@@ -82,6 +83,72 @@ def operator_handle(cid: str | None) -> str:
         return "Operador anônimo"
     digest = hashlib.sha256(cid.encode()).digest()
     return f"{ANIMALS[digest[0] % len(ANIMALS)]} {TRAITS[digest[1] % len(TRAITS)]}"
+
+
+# ---------------------------------------------------------------------------------------
+# Demo sign-in
+# ---------------------------------------------------------------------------------------
+# Fictitious on-call personas sharing one password that the login screen prints. It is the door
+# into the demo, not access control: the API stays open, and the leaderboard keeps the anonymous
+# nickname, since many visitors sign in as the same persona.
+DEMO_PASSWORD = "plantao2026"  # noqa: S105  # nosec B105
+
+
+@dataclass(frozen=True, slots=True)
+class Persona:
+    user: str
+    name: str
+    role: str
+    mission: str
+    start: str  # console page the persona lands on
+
+    def view(self) -> dict[str, str]:
+        return {
+            "user": self.user,
+            "name": self.name,
+            "role": self.role,
+            "mission": self.mission,
+            "start": self.start,
+        }
+
+
+PERSONAS = (
+    Persona(
+        "lia.plantao",
+        "Lia Moreira",
+        "Plantonista N1",
+        "Assuma o pager no Desafio do plantão: ache o nó doente pelos sinais e cure antes do relógio.",
+        "chaos",
+    ),
+    Persona(
+        "rafael.sre",
+        "Rafael Duarte",
+        "SRE",
+        "Quebre um nó em Caos e carga e veja o error budget queimar e o alerta de burn rate disparar.",
+        "sre",
+    ),
+    Persona(
+        "bruna.ops",
+        "Bruna Tavares",
+        "Gerente de operações",
+        "Acompanhe o impacto em R$ durante um incidente e leia o postmortem com MTTD e MTTR.",
+        "overview",
+    ),
+    Persona(
+        "caio.receita",
+        "Caio Nunes",
+        "Analista de receita",
+        "Simule uma sessão 4G e confira o saldo, o ledger e o CDR que ela gerou.",
+        "simulate",
+    ),
+)
+
+
+def sign_in(user: str, password: str) -> Persona | None:
+    """The persona for these demo credentials, or None (the password is compared in constant time)."""
+    persona = next((p for p in PERSONAS if p.user == user.strip().lower()), None)
+    ok = hmac.compare_digest(password.encode(), DEMO_PASSWORD.encode())
+    return persona if persona is not None and ok else None
 
 
 def at_scale_brl_per_min(bad_ratio: float) -> float:

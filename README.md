@@ -15,6 +15,10 @@ Terraform, troubleshooting de rede e de Oracle, garantia de receita e gestão de
 Tudo roda de verdade. A console web abaixo não é um mock: cada clique gera mensagens Diameter
 reais entre processos reais, e o caos derruba nós de verdade.
 
+**Demo ao vivo: <https://ocs-sre-platform.onrender.com>.** Assuma o plantão, ache o nó doente e
+entre no ranking. O servidor é gratuito e hiberna sem visitas, então o primeiro acesso pode levar
+até um minuto.
+
 ## Por que este projeto existe
 
 **O problema.** No pré-pago, a rede pergunta ao OCS antes de deixar o cliente usar cada MB, minuto
@@ -44,6 +48,12 @@ ela aberta:
 - **Tempo real**: um quadro por segundo via Server-Sent Events. Cada visitante recebe um apelido
   anônimo (por exemplo, "Quati Brilhante"), vê quantas pessoas estão com a console aberta e é
   avisado quando outra pessoa quebra ou conserta algo.
+- **Entrada em 3D e a Giga**: a tela de entrada mostra a rede em 3D (torres, DRA e os dois OCS)
+  movida pelo tráfego real, com quatro usuários de demonstração fictícios, cada um com uma missão
+  (plantonista, SRE, gerente de operações, analista de receita). A senha é a mesma para todos e
+  aparece na tela: é a porta de entrada da demo, não controle de acesso. Dentro da console, a
+  Giga, uma assistente em 3D, faz o tour guiado de cada página, explica o que está acontecendo
+  agora e avisa quando um incidente abre ou fecha, mudando de cor junto com a plataforma.
 
 <p align="center">
   <img src="docs/img/painel.png" alt="Visão geral da console durante um incidente: banner do incidente detectado pelo alerta de burn rate, impacto no negócio em R$ e KPIs ao vivo" width="64%">
@@ -65,7 +75,7 @@ PYTHONPATH=src python3 -m ocs.demo.app     # console em http://localhost:8000
 bash scripts/demo.sh                       # e2e sem interface: 2 OCS + DRA + carga + pcap + conciliação
 ```
 
-Para publicar de graça (Render, Hugging Face Spaces, Koyeb, Codespaces), veja
+Para publicar de graça (Render, Koyeb, Codespaces) ou num Space pago do Hugging Face, veja
 [docs/deploy/free-hosting.md](docs/deploy/free-hosting.md).
 
 ### O que dá para fazer na console

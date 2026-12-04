@@ -313,6 +313,62 @@ class DemoPlatformTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_for(lambda: self.p.viewers.online == 0)
         server.close()
 
+    async def test_head_answers_like_get_without_a_body(self) -> None:
+        server = await self.api.start("127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        async def head(path: str) -> tuple[bytes, bytes]:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(f"HEAD {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n".encode())
+            raw = await asyncio.wait_for(reader.read(), 5)  # the server closes after the head
+            writer.close()
+            status, _, rest = raw.partition(b"\r\n")
+            headers, _, body = rest.partition(b"\r\n\r\n")
+            self.assertEqual(body, b"", path)
+            return status, headers
+
+        status, headers = await head("/healthz")
+        self.assertEqual(status, b"HTTP/1.1 200 OK")
+        self.assertIn(b"Content-Length: 3", headers)  # what GET would send: "ok\n"
+        status, headers = await head("/")
+        self.assertEqual(status, b"HTTP/1.1 200 OK")
+        self.assertIn(b"text/html", headers)
+        status, headers = await head("/api/stream")
+        self.assertEqual(status, b"HTTP/1.1 200 OK")
+        self.assertIn(b"text/event-stream", headers)
+        self.assertEqual(self.p.viewers.connections, 0)  # a probe is not a viewer
+        status, headers = await head("/api/chaos")
+        self.assertEqual(status, b"HTTP/1.1 405 Method Not Allowed")
+        self.assertIn(b"Allow: POST", headers)
+        status, _ = await head("/nope")
+        self.assertEqual(status, b"HTTP/1.1 404 Not Found")
+        server.close()
+
+    async def test_demo_login_with_fictitious_personas(self) -> None:
+        status, view = await self.call("GET", "/api/users")
+        self.assertEqual(status, 200)
+        users = view["users"]  # type: ignore[index]
+        self.assertGreaterEqual(len(users), 4)
+        password = view["password"]  # type: ignore[index]
+        first = users[0]["user"]
+        status, me = await self.call(
+            "POST", "/api/login", {"user": first, "password": password}, cid="visitor-001"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual((me["user"], me["handle"]), (first, operator_handle("visitor-001")))  # type: ignore[index]
+        self.assertIn(me["start"], {"overview", "sre", "subscribers", "simulate", "chaos", "tools"})  # type: ignore[index]
+        login = self.p.events[0]
+        self.assertEqual((login["kind"], login["actor"]), ("login", operator_handle("visitor-001")))
+        self.assertIn(me["role"], login["text"])  # type: ignore[index]
+        status, err = await self.call("POST", "/api/login", {"user": first, "password": "x"})
+        self.assertEqual((status, err), (401, {"error": "usuário ou senha inválidos"}))
+        status, _ = await self.call("POST", "/api/login", {"user": "ninguem", "password": password})
+        self.assertEqual(status, 401)
+        status, _ = await self.call(
+            "POST", "/api/login", {"user": f"  {first.upper()} ", "password": password}
+        )
+        self.assertEqual(status, 200)  # typed with spaces or capitals still works
+
     async def test_write_endpoints_are_rate_limited(self) -> None:
         codes = [(await self.call("POST", "/api/traffic", {"sps": 3}))[0] for _ in range(21)]
         self.assertEqual(codes[:20], [200] * 20)
@@ -333,7 +389,8 @@ class DemoPlatformTests(unittest.IsolatedAsyncioTestCase):
     async def test_index_references_content_versioned_assets(self) -> None:
         status, html = await self.call("GET", "/")
         self.assertEqual(status, 200)
-        self.assertRegex(html.decode(), r'/static/app\.js\?v=[0-9a-f]{10}"')  # type: ignore[union-attr]
+        for asset in ("app.js", "app.css", "scene3d.js", "login.js", "guide.js"):
+            self.assertRegex(html.decode(), rf'/static/{asset}\?v=[0-9a-f]{{10}}"')  # type: ignore[union-attr]
         req = Request("GET", "/static/app.js", {"v": ["x"]}, {}, b"", {})
         resp = await self.api.dispatch(req)
         self.assertIn("immutable", resp.headers.get("Cache-Control", ""))

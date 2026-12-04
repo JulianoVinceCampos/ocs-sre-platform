@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from ocs import __version__
-from ocs.demo.live import RateLimiter, clean_cid, operator_handle
+from ocs.demo.live import DEMO_PASSWORD, PERSONAS, RateLimiter, clean_cid, operator_handle, sign_in
 from ocs.demo.platform import ChallengeBusy, DemoPlatform, DemoSettings
 from ocs.observability.http import Handler, HttpServer, Request, Response, StreamResponse
 from ocs.observability.logging import JsonFormatter, setup_logging
@@ -37,6 +37,8 @@ from ocs.tools.revenue_assurance import reconcile
 
 log = logging.getLogger("ocs.demo")
 STATIC = Path(__file__).parent / "static"
+# Scripts and styles index.html references; they share one content hash as ?v=.
+ASSETS = ("app.css", "app.js", "scene3d.js", "login.js", "guide.js")
 mimetypes.add_type("application/manifest+json", ".webmanifest")  # unknown to older Pythons
 SAMPLES = Path(__file__).parent / "samples"
 MAX_STREAMS = 300  # open live connections; beyond this the console falls back to polling
@@ -113,6 +115,7 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
         "chaos": RateLimiter(per_key=20, global_limit=240),
         "challenge": RateLimiter(per_key=4, global_limit=30),
         "load": RateLimiter(per_key=3, global_limit=10),
+        "login": RateLimiter(per_key=10, global_limit=300),
         "write": RateLimiter(per_key=120, global_limit=1500),
     }
 
@@ -126,7 +129,7 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
     # ----------------------------------------------------------------------- static + probes
     def asset_version() -> str:
         digest = hashlib.sha256()
-        for name in ("app.js", "app.css"):
+        for name in ASSETS:
             digest.update((STATIC / name).read_bytes())
         return digest.hexdigest()[:10]
 
@@ -136,7 +139,7 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
         # assets are cached for good, and a new image never runs against a stale script.
         version = asset_version()
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        for name in ("app.js", "app.css"):
+        for name in ASSETS:
             html = html.replace(f'/static/{name}"', f'/static/{name}?v={version}"')
         # Link previews (LinkedIn, Slack, WhatsApp) need absolute URLs in the Open Graph tags.
         html = html.replace("__ORIGIN__", _origin(req))
@@ -202,6 +205,25 @@ def build_api(p: DemoPlatform, logs: deque[dict[str, Any]], examples: Path) -> H
     @route("GET", "/api/pulse")
     async def pulse(_: Request) -> Response:
         return Response.json(p.pulse)
+
+    # ----------------------------------------------------------------------- demo sign-in
+    @route("GET", "/api/users")
+    async def users(_: Request) -> Response:
+        return Response.json({"users": [u.view() for u in PERSONAS], "password": DEMO_PASSWORD})
+
+    @route("POST", "/api/login")
+    async def login(req: Request) -> Response:
+        if (deny := limited(req, "login")) is not None:
+            return deny
+        body = req.json()
+        if not isinstance(body, dict):
+            return bad("envie user e password")
+        persona = sign_in(str(body.get("user", "")), str(body.get("password", "")))
+        if persona is None:
+            return Response.json({"error": "usuário ou senha inválidos"}, 401)
+        handle = _actor(req)
+        p.event("login", f"{handle} entrou no plantão como {persona.role}", handle)
+        return Response.json({**persona.view(), "handle": handle})
 
     @route("GET", "/api/whoami")
     async def whoami(req: Request) -> Response:

@@ -249,6 +249,7 @@ Valores de `event` que o código emite (nome estável para consulta e alerta; `m
 | `shutdown.drain` | INFO | SIGTERM: início da drenagem |
 | `demo.started`, `demo.info`, `demo.load`, `demo.chaos` | INFO | Só no `ocs-demo`: o mesmo texto do quadro "Eventos" do console; ações de visitantes levam `actor` |
 | `demo.challenge` | INFO | Só no `ocs-demo`: desafio do plantão iniciado, cura errada (+20 s), resolvido ou expirado |
+| `demo.login` | INFO | Só no `ocs-demo`: visitante entrou com um usuário de demonstração (`POST /api/login`); `actor` é o apelido anônimo, o texto leva o papel fictício |
 | `demo.incident` / `demo.recovery` | INFO | Só no `ocs-demo`: incidente aberto pelo SLI do DRA (3 de 6 s fora do normal), detectado pelo primeiro alerta de página, encerrado após 10 s de SLI normal |
 
 Não existe evento por CDR gravado (seria uma linha por sessão). A prova de gravação é
@@ -335,3 +336,15 @@ Assinantes de demonstração (`config/subscribers.toml` e `db/oracle/schema/090_
 
 Sintéticos (`OCS_SEED_SUBSCRIBERS`): MSISDN `5511991000000 + i`, IMSI `001010100000000 + i`,
 R$ 20,00 e 500 MiB de dados (RG 100), plano `PRE-PAGO-LAB`.
+
+Usuários de demonstração da console (`src/ocs/demo/live.py`, `GET /api/users`), todos fictícios e
+com a mesma senha `plantao2026`, mostrada na própria tela de entrada. Entrar não protege nada (a
+API continua aberta): só escolhe a missão e a página inicial, e o ranking do desafio continua no
+apelido anônimo do navegador.
+
+| Usuário | Nome | Papel | Página inicial |
+|---|---|---|---|
+| `lia.plantao` | Lia Moreira | Plantonista N1 | Caos e carga (desafio do plantão) |
+| `rafael.sre` | Rafael Duarte | SRE | SLO e alertas |
+| `bruna.ops` | Bruna Tavares | Gerente de operações | Visão geral |
+| `caio.receita` | Caio Nunes | Analista de receita | Simulador de rede |
