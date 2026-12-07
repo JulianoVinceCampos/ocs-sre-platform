@@ -20,7 +20,7 @@ ARG EXTRAS=""
 # ---------------------------------------------------------------------------------------
 # builder: produces wheels for the project and, when requested, its optional extras.
 # ---------------------------------------------------------------------------------------
-FROM python:3.12.12-slim-bookworm AS builder
+FROM python:3.15.2-slim-bookworm AS builder
 
 ARG EXTRAS
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -39,7 +39,7 @@ RUN python -m pip wheel --wheel-dir /wheels ".${EXTRAS:+[${EXTRAS}]}"
 # ---------------------------------------------------------------------------------------
 # runtime
 # ---------------------------------------------------------------------------------------
-FROM python:3.12.12-slim-bookworm AS runtime
+FROM python:3.15.2-slim-bookworm AS runtime
 
 ARG EXTRAS
 ARG VERSION=0.0.0-dev
